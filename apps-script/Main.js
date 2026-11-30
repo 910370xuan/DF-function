@@ -86,6 +86,7 @@ function onOpen() {
     .addItem('AI 連線測試', 'menuTestAi')
     .addItem('AI 判讀測試（解析測試的訊息）', 'menuCompareModels')
     .addItem('同步廠商清冊', 'syncVendors')
+    .addItem('整理 LINE帳號對照（移除沒有訂單的帳號）', 'menuTidyBindings')
     .addItem('清理產單暫存試算表', 'cleanupTempSheets')
     .addItem('整理表格外觀', 'menuFormatSheets')
     .addSeparator()
@@ -133,6 +134,10 @@ function onEditInstalled(e) {
   }
   if (r.getSheet().getName() === SHEET.ORDERS && r.getColumn() <= COL['確認'] + 1 && r.getLastColumn() >= COL['確認'] + 1) {
     handleConfirmEdit_(r);
+    return;
+  }
+  if (r.getSheet().getName() === LINE_SHEET.BIND && r.getColumn() === 7 && r.getRow() > 1 && r.getValue() === true) {
+    closeDraftAsNonDealer_(r.getSheet().getRange(r.getRow(), 1).getValue());
     return;
   }
   if (r.getSheet().getName() === LINE_SHEET.BIND && r.getColumn() === 3 && r.getRow() > 1 && String(r.getValue()).trim()) {
@@ -938,6 +943,7 @@ function setupCore_() {
   var bind = ensureSheet_(LINE_SHEET.BIND, BIND_HEADERS);
   bind.getRange(1, 1, 1, BIND_HEADERS.length).setValues([BIND_HEADERS]).setFontWeight('bold');
   bind.setFrozenRows(1);
+  if (bind.getMaxRows() > 1) bind.getRange(2, 7, bind.getMaxRows() - 1, 1).insertCheckboxes();
   bind.getRange(2, 3, bind.getMaxRows() - 1, 1).setDataValidation(SpreadsheetApp.newDataValidation()
     .requireValueInRange(ss.getSheetByName(SHEET.VENDORS).getRange('C2:C'), true).setAllowInvalid(false).build());
 

@@ -7,7 +7,7 @@
 var LINE_SHEET = { LOG: '訊息紀錄', BIND: 'LINE帳號對照', TRIAL: 'LINE試跑', RECYCLE: '回收紀錄' };
 var RECYCLE_HEADERS = ['收到時間', '店家', '型號', '數量', '原文', '來源', '狀態', '備註'];
 var LOG_HEADERS = ['收到時間', '事件ID', '對話ID（個人或群組）', '類型', '內容', '訊息ID', '狀態', '段落ID', '判斷', '發話者ID', '發話者名稱'];
-var BIND_HEADERS = ['LINE對話ID（個人或群組）', 'LINE名稱', '店家', '第一次出現', '備註', '系統建議店家'];
+var BIND_HEADERS = ['LINE對話ID（個人或群組）', 'LINE名稱', '店家', '第一次出現', '備註', '系統建議店家', '非經銷（勾選＝不處理）'];
 var LOG_COL = {}; LOG_HEADERS.forEach(function (h, i) { LOG_COL[h] = i; });
 LOG_COL['LINE使用者ID'] = LOG_COL['對話ID（個人或群組）']; // 舊名稱相容
 
@@ -50,12 +50,15 @@ function storeEvents_(events) {
       if (senderName && staff.some(function (n) { return senderName.indexOf(n) >= 0; })) status = '本公司';
     }
     log.appendRow([new Date(ev.timestamp), id, chat, m.type, content, m.id, status, '', status === '本公司' ? '本公司人員' : '', sender, senderName]);
-    if (status === '未處理') ensureBinding_(chat, m.type === 'text' ? m.text : '', src);
+    // 帳號對照不在這裡建立：等訊息被判斷為訂單／回收才建，閒聊、一般消費者不會進對照表
   });
 }
 
-/** 個人帳號、群組各一列；同一個對話可以有多列＝綁多家店 */
-function ensureBinding_(chatId, text, src) {
+/**
+ * 個人帳號、群組各一列；同一個對話可以有多列＝綁多家店
+ * 只在訊息看起來是訂單或回收時才建立（經銷店家才需要對照）
+ */
+function ensureBinding_(chatId, text) {
   var sh = ensureSheet_(LINE_SHEET.BIND, BIND_HEADERS);
   if (sh.getLastRow() > 1) {
     var rows = sh.getRange(2, 1, sh.getLastRow() - 1, 6).getValues();
@@ -65,20 +68,111 @@ function ensureBinding_(chatId, text, src) {
       // 還沒綁定、也還沒有建議：用新訊息再試一次
       var i0 = mine[0];
       if (mine.length === 1 && !String(rows[i0][2]).trim() && !String(rows[i0][5]).trim() && text) {
-        var sug = guessStore_([rows[i0][1], text].join(' '));
+        var sug = guessStore_(rows[i0][1], text);
         if (sug) sh.getRange(i0 + 2, 6).setValue(sug);
       }
       return;
     }
   }
-  var name = src && src.type === 'group' ? '群組：' + lineGroupName_(src.groupId) :
-    src && src.type === 'room' ? '多人聊天' : lineProfileName_(chatId);
-  sh.appendRow([chatId, name, '', new Date(), '', guessStore_([name, text].join(' '))]);
+  var id = String(chatId);
+  var name = /^C/.test(id) ? '群組：' + lineGroupName_(id) : /^R/.test(id) ? '多人聊天' : lineProfileName_(id);
+  sh.appendRow([chatId, name, '', new Date(), '', guessStore_(name, text), false]);
+  sh.getRange(sh.getLastRow(), 7).insertCheckboxes();
 }
 
-/** 用店名或地址從廠商清冊猜是哪家店 */
-function guessStore_(text) {
-  return Parser.matchStore(text, readVendorInfo_()) || '';
+/**
+ * 系統建議店家：先用 LINE 名稱比對廠商清冊「負責人」，再用店名或地址；一律由人工在「店家」欄確認
+ */
+function guessStore_(lineName, text) {
+  var vendors = readVendorInfo_();
+  var name = String(lineName || '').replace(/^群組：/, '');
+  var hay = [name, text || ''].join(' ');
+  var byContact = Parser.matchContact(name, vendors);
+  if (byContact.length === 1) return byContact[0] + '（負責人相符）';
+  if (byContact.length > 1) {
+    // 負責人有多家店：用訊息裡的店名／地址縮小範圍
+    var pick = Parser.matchStore(hay, vendors, byContact);
+    return pick ? pick + '（負責人＋店名／地址相符）' : '負責人相符多家：' + byContact.slice(0, 4).join('、') + '，請選擇';
+  }
+  return Parser.matchStore(hay, vendors) || '';
+}
+
+/**
+ * 本公司人員（業務）用個人 LINE 代訂：帳號對照還沒有這個人時，用 LINE 名稱比對「本公司人員」
+ * 是的話建立對照列（之後每則訊息各自判斷店家）
+ */
+function addStaffChats_(data, agents) {
+  var staff = splitList_(readConfig_()['本公司人員']);
+  if (!staff.length) return;
+  var bound = readBindings_(), checked = {};
+  var cache = CacheService.getScriptCache();
+  data.forEach(function (r) {
+    var chat = String(r[LOG_COL['對話ID（個人或群組）']] || '');
+    if (r[LOG_COL['狀態']] !== '未處理' || !/^U/.test(chat) || agents[chat] || checked[chat]) return;
+    checked[chat] = true;
+    if (bound[chat]) return; // 已綁店家的一般客戶
+    var name = cache.get('prof:' + chat);
+    if (name === null) { name = lineProfileName_(chat) || ''; cache.put('prof:' + chat, name, 21600); }
+    if (name && staff.some(function (n) { return n && name.indexOf(n) >= 0; })) {
+      ensureBinding_(chat, '');
+      agents[chat] = true;
+    }
+  });
+}
+
+/** 勾「非經銷」：這個帳號的新客戶草稿不需要建檔 */
+function closeDraftAsNonDealer_(chatId) {
+  var draft = SpreadsheetApp.getActive().getSheetByName(NEW_SHEET);
+  if (!chatId || !draft || draft.getLastRow() < 2) return;
+  draft.getRange(2, 1, draft.getLastRow() - 1, NEW_HEADERS.length).getValues().forEach(function (r, i) {
+    if (r[NC['LINE對話ID']] === chatId && String(r[NC['狀態']]).indexOf('已建檔') !== 0) {
+      draft.getRange(i + 2, NC['狀態'] + 1).setValue('非經銷，不需建檔');
+    }
+  });
+}
+
+/** 勾了「非經銷」的對話：訊息一律不處理 */
+function readIgnoredChats_() {
+  var sh = SpreadsheetApp.getActive().getSheetByName(LINE_SHEET.BIND);
+  var out = {};
+  if (!sh || sh.getLastRow() < 2 || sh.getLastColumn() < 7) return out;
+  sh.getRange(2, 1, sh.getLastRow() - 1, 7).getValues().forEach(function (r) {
+    if (r[0] && r[6] === true && !String(r[2]).trim()) out[r[0]] = true;
+  });
+  return out;
+}
+
+/**
+ * 整理 LINE帳號對照：刪掉「沒綁店家、沒勾非經銷、也沒有任何訂單或新客戶草稿」的列
+ * 只動這張對照表，不會碰主檔與訂單
+ */
+function menuTidyBindings() {
+  var ss = SpreadsheetApp.getActive();
+  var sh = ss.getSheetByName(LINE_SHEET.BIND);
+  if (!sh || sh.getLastRow() < 2) { showResult_({ message: '對照表沒有資料' }); return; }
+  var used = {};
+  [SHEET.ORDERS, LINE_SHEET.TRIAL].forEach(function (name) {
+    var o = ss.getSheetByName(name);
+    if (!o || o.getLastRow() < 2) return;
+    o.getRange(2, COL['來源'] + 1, o.getLastRow() - 1, 1).getValues().forEach(function (r) {
+      var m = String(r[0]).match(/^LINE\|([^|]+)/);
+      if (m) used[m[1]] = true;
+    });
+  });
+  var draft = ss.getSheetByName(NEW_SHEET);
+  if (draft && draft.getLastRow() > 1) {
+    draft.getRange(2, NC['LINE對話ID'] + 1, draft.getLastRow() - 1, 1).getValues().forEach(function (r) { if (r[0]) used[r[0]] = true; });
+  }
+  var cols = Math.max(6, Math.min(7, sh.getLastColumn()));
+  var rows = sh.getRange(2, 1, sh.getLastRow() - 1, cols).getValues();
+  var removed = [];
+  for (var i = rows.length - 1; i >= 0; i--) {
+    var r = rows[i];
+    if (String(r[2]).trim() || r[6] === true || /業務|代訂/.test(String(r[4])) || used[r[0]]) continue;
+    removed.push(r[1] || r[0]);
+    sh.deleteRow(i + 2);
+  }
+  showResult_({ message: removed.length ? '已移除 ' + removed.length + ' 個沒有訂單的 LINE 帳號：\n' + removed.reverse().join('、') : '沒有需要移除的列' });
 }
 
 function lineGroupName_(groupId) {
@@ -136,12 +230,15 @@ function processLine_(force) {
   var data = log.getRange(2, 1, log.getLastRow() - 1, LOG_HEADERS.length).getValues();
   var seen = {}, msgs = [];
   var agents = readAgentChats_();
+  var ignored = readIgnoredChats_();
+  addStaffChats_(data, agents);
   data.forEach(function (r, i) {
     if (r[LOG_COL['狀態']] !== '未處理') return;
     var eid = r[LOG_COL['事件ID']];
     if (seen[eid]) { log.getRange(i + 2, LOG_COL['狀態'] + 1).setValue('重複'); return; }
     seen[eid] = true;
     var chat = r[LOG_COL['對話ID（個人或群組）']], sender = r[LOG_COL['發話者ID']] || '';
+    if (ignored[chat]) { log.getRange(i + 2, LOG_COL['狀態'] + 1, 1, 3).setValues([['已處理', '', '非經銷（不處理）']]); return; }
     var isGroup = /^[CR]/.test(String(chat)); // 群組 ID 以 C 開頭、多人聊天以 R 開頭
     msgs.push({
       row: i + 2, ts: new Date(r[LOG_COL['收到時間']]).getTime(),
@@ -187,6 +284,7 @@ function handleSegment_(seg, ctx, log) {
   if (res.kind === 'not_order') { mark('非訂單'); return 'not_order'; }
 
   var chat = seg.msgs[0].chat || seg.userId;
+  ensureBinding_(chat, text); // 看起來是訂單／回收才建立帳號對照
   var vendorNames = ctx.vendors || (ctx.vendors = readVendorNames_());
   // 廠商清冊改名（例如加上「(午後收貨)」）後仍對得上
   var bound = (ctx.bindings[chat] || []).map(function (b) { return Core.resolveVendor(b, vendorNames) || b; });
@@ -246,7 +344,7 @@ function handleSegment_(seg, ctx, log) {
   }
   if (storeNote) reasons.push(storeNote);
   else if (!store && !agent) {
-    var hint = Parser.matchStore(text, ctx.vendorInfo);
+    var hint = guessStore_(bindingName_(chat), text);
     reasons.push('LINE 帳號尚未綁定店家，請到「LINE帳號對照」選擇店家' + (hint ? '（系統建議：' + hint + '）' : '（廠商清冊找不到相符店名或地址，可能是新客戶，已建立「新客戶待建檔」草稿）'));
     if (!hint) draftNewCustomer_(chat, text, res, items);
   }
@@ -399,21 +497,21 @@ function applyBinding_(userId, store) {
 function notifyUnbound_() {
   var sh = ensureSheet_(LINE_SHEET.BIND, BIND_HEADERS);
   if (sh.getLastRow() < 2) return;
-  var data = sh.getRange(2, 1, sh.getLastRow() - 1, 6).getValues();
+  var data = sh.getRange(2, 1, sh.getLastRow() - 1, Math.max(6, Math.min(7, sh.getLastColumn()))).getValues();
   var agentsNow = readAgentChats_();
   var fresh = [];
   data.forEach(function (r, i) {
-    if (r[0] && !String(r[2]).trim() && String(r[4]).indexOf('已通知') < 0 && !/業務|代訂/.test(String(r[4])) && !agentsNow[r[0]]) {
+    if (r[0] && !String(r[2]).trim() && r[6] !== true && String(r[4]).indexOf('已通知') < 0 && !/業務|代訂/.test(String(r[4])) && !agentsNow[r[0]]) {
       fresh.push(r);
       sh.getRange(i + 2, 5).setValue('已通知 ' + Utilities.formatDate(new Date(), TZ, 'MM/dd HH:mm'));
     }
   });
   if (!fresh.length) return;
   notify_('【出貨】有 ' + fresh.length + ' 個新的 LINE 帳號，請選擇店家',
-    '<p>以下 LINE 帳號第一次傳訊息，請到「' + LINE_SHEET.BIND + '」工作表的「店家」欄選擇是哪一家店（選一次即可）：</p><ul>' +
+    '<p>以下 LINE 帳號第一次傳了像訂單的訊息，請到「' + LINE_SHEET.BIND + '」工作表的「店家」欄選擇是哪一家店（選一次即可）。系統建議先用 LINE 名稱比對廠商清冊的負責人，再比對店名／地址：</p><ul>' +
     fresh.map(function (r) {
       return '<li>' + esc_(r[1] || '（未取得名稱）') + (r[5] ? '　→ 系統建議：<b>' + esc_(r[5]) + '</b>' : '　→ 找不到相符店名') + '</li>';
-    }).join('') + '</ul><p>建議正確的話，在「店家」欄選同一家即可。找不到的話若是<b>新客戶</b>：請先在主檔「廠商清冊」建檔（店名、地址、電話、收款條件、價格組合），' +
+    }).join('') + '</ul><p>建議正確的話，在「店家」欄選同一家即可。<b>不是經銷店家</b>（一般消費者、廠商）請勾最後一欄「非經銷」，之後這個帳號的訊息都不處理。找不到的話若是<b>新客戶</b>：請先在主檔「廠商清冊」建檔（店名、地址、電話、收款條件、價格組合），' +
     '系統產單前會自動同步，再回來選擇店家。這個帳號在綁定前收到的訂單，綁定後會自動補上店家。</p>' +
     '<p><a href="' + SpreadsheetApp.getActive().getUrl() + '">開啟華暉出貨自動化</a></p>', []);
 }

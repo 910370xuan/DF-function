@@ -300,3 +300,19 @@ test('GBP 錯字、數量在上一行；歷史店名寫法不同也對得上', (
   assert.strictEqual(Parser.sameStore('格錸車業', '格錸'), true);
   assert.strictEqual(Parser.sameStore('格錸車業', '格'), false);
 });
+
+test('LINE 名稱比對負責人：單一、多家、只有稱謂不比對', () => {
+  const v = [
+    { name: '鑫沅電動車行', contact: '王大明' },
+    { name: '豪大機車行', contact: '陳先生 0912-345-678' },
+    { name: '可樂中興二店', contact: '林小美/阿美' },
+    { name: '可樂一店', contact: '林小美' },
+    { name: '某店', contact: '老闆' }
+  ];
+  assert.deepStrictEqual(Parser.matchContact('Ming 王大明🚲', v), ['鑫沅電動車行']);
+  assert.deepStrictEqual(Parser.matchContact('阿美', v), ['可樂中興二店']);
+  assert.deepStrictEqual(Parser.matchContact('林小美', v), ['可樂中興二店', '可樂一店']);
+  assert.deepStrictEqual(Parser.matchContact('老闆', v), []);
+  assert.deepStrictEqual(Parser.matchContact('李宗光', v), []);
+  assert.deepStrictEqual(Parser.matchContact('明', v), []);
+});

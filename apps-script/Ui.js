@@ -33,7 +33,9 @@ function formatSheets_() {
   step('LINE帳號對照（店家下拉選單）', function () {
     var sh = ss.getSheetByName(LINE_SHEET.BIND);
     if (!sh) return;
-    formatSimple_(sh, { 1: 60, 2: 200, 3: 240, 4: 150, 5: 170, 6: 220 }, [1]);
+    if (sh.getLastColumn() < 7 || !String(sh.getRange(1, 7).getValue()).trim()) sh.getRange(1, 1, 1, BIND_HEADERS.length).setValues([BIND_HEADERS]).setFontWeight('bold');
+    formatSimple_(sh, { 1: 60, 2: 200, 3: 240, 4: 150, 5: 170, 6: 280, 7: 170 }, [1]);
+    sh.getRange(2, 7, sh.getMaxRows() - 1, 1).insertCheckboxes();
     sh.getRange(2, 3, sh.getMaxRows() - 1, 1).setDataValidation(SpreadsheetApp.newDataValidation()
       .requireValueInRange(ss.getSheetByName(SHEET.VENDORS).getRange('C2:C'), true).setAllowInvalid(false)
       .setHelpText('從廠商清冊選擇店家；找不到請先在主檔廠商清冊建檔').build()).setBackground('#fffbe6');
@@ -162,7 +164,7 @@ function buildOverview_() {
   var c = function (h) { return 'Col' + (COL[h] + 1); };
   q(10, '待確認清單', '=IFERROR(QUERY({' + O + 'A2:Z},"select ' + [c('店家'), c('型號'), c('數量'), c('出貨日'), c('附註'), c('系統訊息')].join(',') +
     ' where ' + c('狀態') + '=\'待確認\' label ' + c('店家') + ' \'店家\',' + c('型號') + ' \'型號\',' + c('數量') + ' \'數量\',' + c('出貨日') + ' \'出貨日\',' + c('附註') + ' \'附註\',' + c('系統訊息') + ' \'原因／原文\'",0),"（沒有待確認）")');
-  q(30, '尚未綁定店家的 LINE 帳號（到「LINE帳號對照」選店家）', '=IFERROR(QUERY({' + B + 'A2:F},"select Col2, Col6, Col4 where Col1 is not null and Col3 is null label Col2 \'LINE名稱\', Col6 \'系統建議店家\', Col4 \'第一次出現\'",0),"（全部已綁定）")');
+  q(30, '尚未綁定店家的 LINE 帳號（到「LINE帳號對照」選店家）', '=IFERROR(QUERY({' + B + 'A2:G},"select Col2, Col6, Col4 where Col1 is not null and Col3 is null and (Col7 is null or Col7 = false) label Col2 \'LINE名稱\', Col6 \'系統建議店家\', Col4 \'第一次出現\'",0),"（全部已綁定）")');
   q(42, '最近 5 次產單', '=IFERROR(QUERY(SORT({' + R + 'A2:J},2,FALSE),"select Col1, Col3, Col4, Col8, Col10, Col6 where Col1 is not null limit 5 label Col1 \'批次\', Col3 \'類型\', Col4 \'店家數\', Col8 \'出貨單Excel\', Col10 \'貨運單Excel\', Col6 \'出貨單PDF\'",0),"（尚未產單）")');
   sh.getRange('A11:G28').setWrap(true).setVerticalAlignment('top');
   sh.setTabColor('#1f4e9c');

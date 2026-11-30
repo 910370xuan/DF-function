@@ -376,6 +376,31 @@ var Parser = (function () {
   }
 
   /**
+   * 用 LINE 名稱比對廠商清冊的負責人（聯絡人）欄，回傳相符的店家（可能多家）
+   * 例：LINE「王大明 Ming」↔ 負責人「王大明」；負責人「阿明/0912…」也可
+   */
+  var TITLE_ONLY = /^(老闆|老闆娘|先生|小姐|太太|店長|經理|負責人|師傅|阿姨|大哥|大姐)$/;
+  function contactTokens(s) {
+    return normalize(s).replace(/臺/g, '台').split(/[\/／、,，;；\s()（）\-－_|]+/)
+      .map(function (t) { return t.replace(/[\d+#*.:：]+/g, '').replace(/(先生|小姐|老闆娘|老闆|店長|經理)$/, function (m, x, i, all) { return all.length - m.length >= 2 ? '' : m; }); })
+      .filter(function (t) { return t.length >= 2 && !TITLE_ONLY.test(t); });
+  }
+  function matchContact(lineName, vendors) {
+    var name = normalize(lineName).replace(/臺/g, '台').replace(/\s+/g, '').toLowerCase();
+    if (name.length < 2) return [];
+    var out = [];
+    (vendors || []).forEach(function (v) {
+      if (!v || !v.name || !v.contact) return;
+      var hit = contactTokens(v.contact).some(function (t) {
+        t = t.toLowerCase();
+        return name.indexOf(t) >= 0 || (name.length >= 2 && t.indexOf(name) >= 0 && name.length >= t.length - 1);
+      });
+      if (hit && out.indexOf(v.name) < 0) out.push(v.name);
+    });
+    return out;
+  }
+
+  /**
    * 新客戶：從訊息抓店名、地址、電話、統編（抓不到留空，由客服補）
    */
   function extractContact(text) {
@@ -419,7 +444,7 @@ var Parser = (function () {
   /** 新版才加入的對照，舊的「型號對照」工作表會自動補上 */
   var ADDED_ALIASES = ['小電池工具組', '工具組', '工具', '2000A', '2000S', 'GPB-6000', '6000', 'GBP-2000A', 'GBP-2000S', 'GBP-2000', 'GBP2000'];
 
-  return { DEFAULT_ALIASES: DEFAULT_ALIASES, ADDED_ALIASES: ADDED_ALIASES, recentFor: recentFor, storeKey: storeKey, sameStore: sameStore, topProduct: topProduct, suggestVendor: suggestVendor, extractDate: extractDate, matchStore: matchStore, addrKey: addrKey, extractContact: extractContact, newCustomerCombo: newCustomerCombo, normalize: normalize, parse: parse, suggestFromHistory: suggestFromHistory };
+  return { DEFAULT_ALIASES: DEFAULT_ALIASES, ADDED_ALIASES: ADDED_ALIASES, recentFor: recentFor, storeKey: storeKey, sameStore: sameStore, topProduct: topProduct, suggestVendor: suggestVendor, extractDate: extractDate, matchStore: matchStore, matchContact: matchContact, addrKey: addrKey, extractContact: extractContact, newCustomerCombo: newCustomerCombo, normalize: normalize, parse: parse, suggestFromHistory: suggestFromHistory };
 })();
 
 if (typeof module !== 'undefined') module.exports = Parser;
