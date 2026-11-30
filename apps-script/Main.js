@@ -60,7 +60,8 @@ var CONFIG_DEFAULTS = [
   ['合併等待分鐘', 10, '客戶停止傳訊幾分鐘後，把連續訊息合併成一段處理'],
   ['強制合併時間', '15:50', '這個時間到當日截止之間，不等待、直接處理所有訊息'],
   ['接近截止提醒分鐘', 30, '截止前幾分鐘內下的單標成待確認'],
-  ['待確認提醒時間', '15:30', '寄出待確認清單與「不是訂單」訊息清單'],
+  ['確認郵件開始時間', '12:00', '從這個時間起每小時檢查一次：有待確認或待補單才寄信'],
+  ['確認郵件結束時間', '16:00', '最後一次寄確認郵件的時間（含）'],
   ['記錄回收', true, '「XX回收電力盒*N」寫入主檔「N月電力盒回收統計」（日期、客戶、數量）；備註「折貨款」且未打勾的，下次產單自動折抵'],
   ['自動寫入庫存管理', true, '產單後把出庫（含 10+1 特贈）接在主檔「庫存管理」最後面，建檔人員為「系統」；不會修改既有資料'],
   ['新客戶價格組合', 'A', '新客戶建檔草稿的預設價格組合'],
@@ -100,7 +101,7 @@ function onOpen() {
 function menuMainBatch() { showResult_(runBatch_('主批次', { manual: true })); }
 function menuSupplement() { showResult_(runBatch_('補單', { manual: true })); }
 
-/** 每 5 分鐘：10:00 主批次；之後到截止前有新的待出貨訂單時，用 Email 詢問是否補單 */
+/** 每 5 分鐘：處理 LINE 訊息；10:00 主批次；12:00 起每小時有待確認或待補單才寄確認郵件 */
 function tick() {
   var cfg = readConfig_();
   var now = new Date();
@@ -114,9 +115,13 @@ function tick() {
     props.setProperty('archiveDone', today);
     try { archiveLog_(30); } catch (err) { console.error('封存失敗', err); }
   }
-  if (hm >= cfg['待確認提醒時間'] && props.getProperty('remindDone') !== today) {
-    props.setProperty('remindDone', today);
-    try { remindPending_(today); } catch (err) { console.error('提醒失敗', err); }
+  // 12:00 起每小時一次：有待確認或待補單才寄信（主批次那一輪先產單，下一次 tick 再檢查）
+  var slot = today + '|' + hm.slice(0, 2);
+  var mailStart = cfg['確認郵件開始時間'] || '12:00', mailEnd = cfg['確認郵件結束時間'] || '16:00';
+  if (hm >= mailStart && hm.slice(0, 2) <= mailEnd.slice(0, 2) && props.getProperty('confirmSlot') !== slot &&
+      !(hm >= cfg['主批次時間'] && props.getProperty('mainDone') !== today)) {
+    props.setProperty('confirmSlot', slot);
+    try { hourlyConfirmMail_(today, hm, props, hm.slice(0, 2) === mailEnd.slice(0, 2)); } catch (err) { console.error('確認郵件失敗', err); }
   }
   if (hm >= cfg['主批次時間'] && props.getProperty('mainDone') !== today) {
     // 先標記，失敗時只寄一次失敗通知，不會每 5 分鐘重試；可用選單手動重跑
@@ -124,7 +129,6 @@ function tick() {
     runBatch_('主批次', {});
     return;
   }
-  if (props.getProperty('mainDone') === today && hm < cfg['當日截止時間']) askSupplement_(today, props);
 }
 
 /** 可安裝的 onEdit：勾選「產生補單」 */
@@ -489,26 +493,19 @@ function exportBlob_(ssId, format, params) {
   return res.getBlob();
 }
 
-/** 已過主批次、還沒到截止：有新的待出貨訂單就寄一次 Email 詢問是否補單 */
-function askSupplement_(today, props) {
+/** 主批次後、截止前：今天要出、還沒產單的訂單 → 確認郵件中的「是否補單」段落；沒有就回傳 null */
+function supplementSection_(today) {
   var cfg = readConfig_();
   var built = Core.buildGroups(readOrders_().rows, {
     today: today, vendors: readVendorNames_(), products: readProducts_(), eligible: splitList_(cfg['10+1適用型號'])
   });
-  var ids = [];
-  built.groups.forEach(function (g) { ids = ids.concat(g.rowIds); });
-  built.errors.forEach(function (e) { ids.push('err:' + e.rowId); });
-  if (!ids.length) return;
-  var sig = today + '|' + Core.pendingSignature(ids);
-  if (props.getProperty('askedSig') === sig) return;
-  props.setProperty('askedSig', sig);
-
+  if (!built.groups.length && !built.errors.length) return null;
   var url = SpreadsheetApp.getActive().getUrl();
-  var html = '<p>主批次之後，有以下今天出貨的訂單還沒產單：</p>' + groupsTable_(built.groups) + errorsHtml_(built.errors) +
+  var html = '<p>📮 主批次之後，有以下今天出貨的訂單還沒產單：</p>' + groupsTable_(built.groups) + errorsHtml_(built.errors) +
     '<p><b>是否需要補單？</b></p><ul>' +
     '<li>需要：打開 <a href="' + url + '">華暉出貨自動化</a> →「設定」工作表 → 勾選「' + SUPPLEMENT_KEY + '」（手機也可以），或用選單「華暉出貨 → 產生補單」。</li>' +
     '<li>只有一單、要直接手打：把該列「狀態」改成「已手打」，並更新「單據編號最後流水號」。</li></ul>';
-  notify_('【出貨】' + today + ' 有 ' + built.groups.length + ' 家店待補單，是否需要補單？', html, []);
+  return { count: built.groups.length, html: html };
 }
 
 /* ───────────── 讀寫工作表 ───────────── */
@@ -898,7 +895,7 @@ function setupCore_() {
   });
 
   var cfg = ensureSheet_(SHEET.CONFIG, ['項目', '值', '說明']);
-  var obsolete = ['出貨單第一聯列', '出貨單第二聯列', '列印欄數', '出貨單PDF參數', '貨運單PDF參數', '出貨單列印設定', '貨運單列印設定', 'PDF字型', '出貨單字型', '貨運單字型'];
+  var obsolete = ['待確認提醒時間', '出貨單第一聯列', '出貨單第二聯列', '列印欄數', '出貨單PDF參數', '貨運單PDF參數', '出貨單列印設定', '貨運單列印設定', 'PDF字型', '出貨單字型', '貨運單字型'];
   // 依使用者決定改用 Haiku、只測一個模型（只改一次）
   if (!PropertiesService.getScriptProperties().getProperty('haiku1')) {
     for (var rh = 2; rh <= cfg.getLastRow(); rh++) {
