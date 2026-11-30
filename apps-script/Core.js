@@ -288,6 +288,24 @@ var Core = (function () {
     return true;
   }
 
+  /**
+   * 行政院人事行政總處辦公日曆（TaiwanCalendar JSON）→ 平日放假的國定假日／補假
+   * 一般週六、週日（沒有說明）不列入，由 isShippingDay 自己判斷；補行上班日也不列入
+   * 例：[{ date: '20260101', week: '四', isHoliday: true, description: '開國紀念日' }, ...]
+   */
+  function parseTwCalendar(list) {
+    var out = [];
+    (list || []).forEach(function (x) {
+      if (!x) return;
+      var hol = x.isHoliday === true || x.isHoliday === 2 || /^(true|2|是)$/i.test(String(x.isHoliday));
+      var name = String(x.description || x.name || '').trim();
+      if (!hol || !name) return;
+      var m = String(x.date || '').replace(/[\/\-]/g, '').match(/^(\d{4})(\d{2})(\d{2})$/);
+      if (m) out.push({ date: m[1] + '-' + m[2] + '-' + m[3], name: name });
+    });
+    return out;
+  }
+
   function addDays(dateStr, n) {
     var p = parseDate(dateStr);
     var d = new Date(Date.UTC(p.y, p.m - 1, p.d + n));
@@ -404,6 +422,7 @@ var Core = (function () {
     chunkLabels: chunkLabels,
     labelPagesFor: labelPagesFor,
     isShippingDay: isShippingDay,
+    parseTwCalendar: parseTwCalendar,
     nextBatchId: nextBatchId,
     storeKey: storeKey,
     resolveVendor: resolveVendor,

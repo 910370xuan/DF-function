@@ -1,6 +1,6 @@
 /* 華暉出貨自動化：請整份貼進 Apps Script 的 Code.gs（取代原本內容）。由 scripts/bundle.js 產生，請勿手改。 */
 
-var APP_VERSION = '2026-11-30 05:48';
+var APP_VERSION = '2026-11-30 06:04';
 
 /**
  * 純邏輯（不呼叫任何 Google 服務），Apps Script 與 Node 測試共用。
@@ -292,6 +292,24 @@ var Core = (function () {
     return true;
   }
 
+  /**
+   * 行政院人事行政總處辦公日曆（TaiwanCalendar JSON）→ 平日放假的國定假日／補假
+   * 一般週六、週日（沒有說明）不列入，由 isShippingDay 自己判斷；補行上班日也不列入
+   * 例：[{ date: '20260101', week: '四', isHoliday: true, description: '開國紀念日' }, ...]
+   */
+  function parseTwCalendar(list) {
+    var out = [];
+    (list || []).forEach(function (x) {
+      if (!x) return;
+      var hol = x.isHoliday === true || x.isHoliday === 2 || /^(true|2|是)$/i.test(String(x.isHoliday));
+      var name = String(x.description || x.name || '').trim();
+      if (!hol || !name) return;
+      var m = String(x.date || '').replace(/[\/\-]/g, '').match(/^(\d{4})(\d{2})(\d{2})$/);
+      if (m) out.push({ date: m[1] + '-' + m[2] + '-' + m[3], name: name });
+    });
+    return out;
+  }
+
   function addDays(dateStr, n) {
     var p = parseDate(dateStr);
     var d = new Date(Date.UTC(p.y, p.m - 1, p.d + n));
@@ -408,6 +426,7 @@ var Core = (function () {
     chunkLabels: chunkLabels,
     labelPagesFor: labelPagesFor,
     isShippingDay: isShippingDay,
+    parseTwCalendar: parseTwCalendar,
     nextBatchId: nextBatchId,
     storeKey: storeKey,
     resolveVendor: resolveVendor,
@@ -1004,6 +1023,7 @@ var CONFIG_DEFAULTS = [
   ['主批次時間', '10:00', ''],
   ['當日截止時間', '16:00', '截止後不再詢問補單'],
   ['週六出貨', false, ''],
+  ['自動國定假日', true, '自動排除國定假日與補假（人事行政總處辦公日曆）；「假日」工作表只要填公司額外休假'],
   ['10+1適用型號', 'GPB-2000,GPB-2000A,GPB-2000S,DCB-6000', '逗號分隔；空白代表所有型號'],
   ['輸出Excel', false, '另存 Excel 檔（出貨單、貨運單）；平常列印用 PDF 即可'],
   ['Excel字型', '微軟正黑體', 'Excel 列印檔使用的字型（在 Windows 的 Excel 開啟列印）'],
@@ -1054,6 +1074,7 @@ function onOpen() {
     .addItem('AI 連線測試', 'menuTestAi')
     .addItem('AI 判讀測試（解析測試的訊息）', 'menuCompareModels')
     .addItem('同步廠商清冊', 'syncVendors')
+    .addItem('更新國定假日', 'menuRefreshHolidays')
     .addItem('整理 LINE帳號對照（移除沒有訂單的帳號）', 'menuTidyBindings')
     .addItem('清理產單暫存試算表', 'cleanupTempSheets')
     .addItem('整理表格外觀', 'menuFormatSheets')
@@ -1587,11 +1608,63 @@ function readProducts_() {
     .map(function (r) { return String(r[0]).trim(); }).filter(String);
 }
 
+/** 不出貨日＝「假日」工作表 A 欄（公司額外休假）＋自動抓的國定假日 */
 function readHolidays_() {
   var sh = mustSheet_(SHEET.HOLIDAYS);
-  if (sh.getLastRow() < 2) return [];
-  return sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues()
+  var manual = sh.getLastRow() < 2 ? [] : sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues()
     .map(function (r) { return isDate_(r[0]) ? fmtDate_(r[0]) : Core.normalizeDate(r[0]); }).filter(String);
+  if (!truthy_(readConfig_()['自動國定假日'])) return manual;
+  var auto = [];
+  try { auto = autoHolidays_().map(function (h) { return h.date; }); } catch (e) { console.error('國定假日讀取失敗', e); }
+  return manual.concat(auto);
+}
+
+var TW_CAL_URL = 'https://cdn.jsdelivr.net/gh/ruyut/TaiwanCalendar/data/';
+
+/**
+ * 今年與明年的國定假日：存在指令碼屬性，7 天更新一次；抓不到就沿用上次的資料
+ * （明年的日曆通常年中才公布，還沒公布時不影響今年）
+ */
+function autoHolidays_(force) {
+  var props = PropertiesService.getScriptProperties();
+  var y = Number(Utilities.formatDate(new Date(), TZ, 'yyyy'));
+  var all = [], changed = false;
+  [y, y + 1].forEach(function (year) {
+    var key = 'twHol' + year;
+    var saved = null;
+    try { saved = JSON.parse(props.getProperty(key) || 'null'); } catch (e) { saved = null; }
+    var stale = !saved || force || Date.now() - (saved.at || 0) > 7 * 86400000;
+    if (stale) {
+      var got = null;
+      try {
+        var res = UrlFetchApp.fetch(TW_CAL_URL + year + '.json', { muteHttpExceptions: true });
+        if (res.getResponseCode() === 200) got = Core.parseTwCalendar(JSON.parse(res.getContentText()));
+      } catch (e) { console.error('國定假日下載失敗', year, e); }
+      if (got && got.length) { saved = { at: Date.now(), days: got }; changed = true; }
+      else if (saved) saved.at = Date.now() - 6 * 86400000; // 失敗：明天再試
+      else saved = { at: Date.now() - 6 * 86400000, days: [] };
+      props.setProperty(key, JSON.stringify(saved));
+    }
+    all = all.concat(saved.days || []);
+  });
+  if (changed || force) showAutoHolidays_(all);
+  return all;
+}
+
+/** 在「假日」工作表 D～E 欄顯示系統自動抓的國定假日（只供查看） */
+function showAutoHolidays_(list) {
+  var sh = SpreadsheetApp.getActive().getSheetByName(SHEET.HOLIDAYS);
+  if (!sh) return;
+  var last = Math.max(sh.getLastRow(), 2);
+  sh.getRange(1, 4, last, 2).clearContent();
+  sh.getRange(1, 4, 1, 2).setValues([['國定假日（系統自動，不用填）', '名稱']]).setFontWeight('bold');
+  if (list.length) sh.getRange(2, 4, list.length, 2).setValues(list.map(function (h) { return [h.date, h.name]; })).setFontColor('#6b7280');
+  else sh.getRange(2, 4).setValue('（尚未取得，請按「華暉出貨 → 更新國定假日」）');
+}
+
+function menuRefreshHolidays() {
+  var list = autoHolidays_(true);
+  showResult_({ message: list.length ? '已取得 ' + list.length + ' 個國定假日／補假（顯示在「假日」工作表 D～E 欄）' : '目前抓不到國定假日資料，請稍後再試；這段期間請在 A 欄手動填國定假日' });
 }
 
 function readBatchIds_() {
@@ -1858,7 +1931,7 @@ function setupCore_() {
   CONFIG_DEFAULTS.forEach(function (d) { if (existing.indexOf(d[0]) < 0) cfg.appendRow(d); });
   var keys = cfg.getRange(1, 1, cfg.getLastRow(), 1).getValues();
   keys.forEach(function (k, i) {
-    if ([SUPPLEMENT_KEY, '週六出貨', '試跑模式', 'AI判讀', '輸出Excel', '輸出PDF', '貨運單粗體', '自動寫入庫存管理', '記錄回收'].indexOf(k[0]) >= 0) cfg.getRange(i + 1, 2).insertCheckboxes();
+    if ([SUPPLEMENT_KEY, '週六出貨', '自動國定假日', '試跑模式', 'AI判讀', '輸出Excel', '輸出PDF', '貨運單粗體', '自動寫入庫存管理', '記錄回收'].indexOf(k[0]) >= 0) cfg.getRange(i + 1, 2).insertCheckboxes();
     if (k[0] === '單據編號月份' || String(k[0]).indexOf('時間') >= 0) cfg.getRange(i + 1, 2).setNumberFormat('@');
   });
 
@@ -1901,7 +1974,9 @@ function setupCore_() {
   pt.getRange(1, 1, 1, PARSE_HEADERS.length).setValues([PARSE_HEADERS]).setFontWeight('bold');
   pt.getRange(2, 3, pt.getMaxRows() - 1, 1).insertCheckboxes();
   pt.getRange(2, 1, pt.getMaxRows() - 1, 8).setWrap(true).setVerticalAlignment('top');
-  ensureSheet_(SHEET.HOLIDAYS, ['日期', '說明']);
+  var hol = ensureSheet_(SHEET.HOLIDAYS, ['日期', '說明']);
+  hol.getRange(1, 1, 1, 2).setValues([['額外休假日（國定假日、週六日不用填）', '說明']]).setFontWeight('bold');
+  try { autoHolidays_(true); } catch (e) { console.error('國定假日', e); }
   var lg = ensureSheet_(LINE_SHEET.LOG, LOG_HEADERS);
   lg.getRange(1, 1, 1, LOG_HEADERS.length).setValues([LOG_HEADERS]).setFontWeight('bold');
   lg.setFrozenRows(1);

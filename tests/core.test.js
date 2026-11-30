@@ -246,3 +246,16 @@ test('小計公式範圍延伸', () => {
   assert.strictEqual(Core.extendRangeEnd('=SUM($G$3:$G$13)+SUM(D3:D12)', 13), '=SUM($G$3:$G$14)+SUM(D3:D12)');
   assert.strictEqual(Core.extendRangeEnd('', 13), '');
 });
+
+test('國定假日：只取平日放假的國定假日與補假，一般週末與補行上班不列入', () => {
+  const list = [
+    { date: '20260101', week: '四', isHoliday: true, description: '開國紀念日' },
+    { date: '20260103', week: '六', isHoliday: true, description: '' },
+    { date: '20260216', week: '一', isHoliday: true, description: '春節' },
+    { date: '20260302', week: '一', isHoliday: true, description: '和平紀念日補假' },
+    { date: '20260307', week: '六', isHoliday: false, description: '補行上班' },
+    { date: '2026/04/03', isHoliday: '2', description: '兒童節' }
+  ];
+  assert.deepStrictEqual(Core.parseTwCalendar(list).map(h => h.date), ['2026-01-01', '2026-02-16', '2026-03-02', '2026-04-03']);
+  assert.strictEqual(Core.isShippingDay('2026-01-01', Core.parseTwCalendar(list).map(h => h.date), false), false);
+});
