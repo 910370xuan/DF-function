@@ -284,7 +284,6 @@ function handleSegment_(seg, ctx, log) {
   if (res.kind === 'not_order') { mark('非訂單'); return 'not_order'; }
 
   var chat = seg.msgs[0].chat || seg.userId;
-  ensureBinding_(chat, text); // 看起來是訂單／回收才建立帳號對照
   var vendorNames = ctx.vendors || (ctx.vendors = readVendorNames_());
   // 廠商清冊改名（例如加上「(午後收貨)」）後仍對得上
   var bound = (ctx.bindings[chat] || []).map(function (b) { return Core.resolveVendor(b, vendorNames) || b; });
@@ -303,6 +302,7 @@ function handleSegment_(seg, ctx, log) {
   }
   if (res.kind === 'recycle') {
     // 回收不是訂單：寫入主檔當月回收統計（日期、客戶、數量），打勾留給人工
+    ensureBinding_(chat, text);
     if (!truthy_(cfg['記錄回收'])) { mark('回收（不處理）'); return 'recycle'; }
     var rStore = store || Parser.matchStore(text, ctx.vendorInfo) || (text.split('回收')[0] || '').trim();
     var qty = res.items.reduce(function (a, it) { return a + it.qty; }, 0);
@@ -334,6 +334,10 @@ function handleSegment_(seg, ctx, log) {
     var ai = askClaude_(text, images, ctx, store);
     if (ai.error) {
       reasons.push('AI 判讀失敗：' + ai.error);
+    } else if (!ai.is_order && !ai.items.length && !items.some(function (it) { return Number(it.qty) > 0; })) {
+      // AI 判斷是詢問／道謝等，規則也沒抓到數量：當成非訂單，不建單、不建帳號對照、不建新客戶草稿（15:30 清單仍會列出）
+      mark('非訂單（AI 判斷' + (ai.concerns.length ? '：' + ai.concerns[0] : '') + '）');
+      return 'not_order';
     } else {
       if (ai.items.length) items = ai.items;
       ai.concerns.forEach(function (c) { reasons.push('AI：' + c); });
@@ -342,6 +346,7 @@ function handleSegment_(seg, ctx, log) {
       reasons.push('品項由 AI 判讀，請核對');
     }
   }
+  ensureBinding_(chat, text); // 確定是訂單才建立帳號對照
   if (storeNote) reasons.push(storeNote);
   else if (!store && !agent) {
     var hint = guessStore_(bindingName_(chat), text);
@@ -412,7 +417,7 @@ function handleSegment_(seg, ctx, log) {
   var lines = items.length ? items : [{ product: '', qty: '', pin8: 0 }];
   var rows = lines.map(function (it) {
     return [Utilities.getUuid().slice(0, 8), recvAt, shipText, store, it.product, it.qty, it.pin8 || '', unique_(notes).join('/'),
-      status, '', '', source, sys, '', '', false, res.priceCombo || ''];
+      status, '', '', source, sys, '', '', trial ? '' : false, res.priceCombo || ''];
   });
   target.getRange(target.getLastRow() + 1, 1, rows.length, ORDER_HEADERS.length).setValues(rows);
   mark(unclear ? '待確認' : '明確訂單');
@@ -531,7 +536,7 @@ function remindPending_(today) {
   var log = SpreadsheetApp.getActive().getSheetByName(LINE_SHEET.LOG);
   if (log && log.getLastRow() > 1) {
     log.getRange(2, 1, log.getLastRow() - 1, LOG_HEADERS.length).getValues().forEach(function (r) {
-      if (r[LOG_COL['判斷']] === '非訂單' && fmtDate_(new Date(r[LOG_COL['收到時間']])) === today && r[LOG_COL['類型']] === 'text') {
+      if (String(r[LOG_COL['判斷']]).indexOf('非訂單') === 0 && fmtDate_(new Date(r[LOG_COL['收到時間']])) === today && r[LOG_COL['類型']] === 'text') {
         nonOrders.push(String(r[LOG_COL['內容']]).slice(0, 60));
       }
     });
