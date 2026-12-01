@@ -34,7 +34,10 @@ function formatSheets_() {
     var sh = ss.getSheetByName(LINE_SHEET.BIND);
     if (!sh) return;
     if (sh.getLastColumn() < 7 || !String(sh.getRange(1, 7).getValue()).trim()) sh.getRange(1, 1, 1, BIND_HEADERS.length).setValues([BIND_HEADERS]).setFontWeight('bold');
-    formatSimple_(sh, { 1: 60, 2: 200, 3: 240, 4: 150, 5: 170, 6: 280, 7: 170 }, [1]);
+    if (String(sh.getRange(1, 8).getValue()) !== '最近訊息') sh.getRange(1, 1, 1, BIND_HEADERS.length).setValues([BIND_HEADERS]).setFontWeight('bold');
+    formatSimple_(sh, { 1: 60, 2: 220, 3: 240, 4: 150, 5: 170, 6: 280, 7: 120, 8: 360 }, [1]);
+    sh.getRange(2, 8, sh.getMaxRows() - 1, 1).setWrap(true).setFontColor('#5b6676');
+    try { refreshBindingNames_(); } catch (e) { console.error('補 LINE 名稱', e); }
     sh.getRange(2, 7, sh.getMaxRows() - 1, 1).insertCheckboxes();
     sh.getRange(2, 3, sh.getMaxRows() - 1, 1).setDataValidation(SpreadsheetApp.newDataValidation()
       .requireValueInRange(ss.getSheetByName(SHEET.VENDORS).getRange('C2:C'), true).setAllowInvalid(false)
@@ -78,6 +81,15 @@ function formatOrderSheet_(sh, isOrders) {
   sh.getRange(2, COL['數量'] + 1, rows, 2).setHorizontalAlignment('center');
   // 內部用欄位收起來（資料還在，右鍵「取消隱藏」可看）
   ['訂單ID', '來源'].forEach(function (h) { sh.hideColumns(COL[h] + 1); });
+  // 下拉選單：店家（廠商清冊）、型號（出貨單型號表）、狀態
+  var ss = SpreadsheetApp.getActive();
+  var dv = function (col, rule) { sh.getRange(2, COL[col] + 1, rows, 1).setDataValidation(rule); };
+  var vendors = ss.getSheetByName(SHEET.VENDORS), inv = ss.getSheetByName(SHEET.INVOICE);
+  if (vendors) dv('店家', SpreadsheetApp.newDataValidation().requireValueInRange(vendors.getRange('C2:C'), true)
+    .setAllowInvalid(false).setHelpText('從廠商清冊選擇店家').build());
+  if (inv) dv('型號', SpreadsheetApp.newDataValidation().requireValueInRange(inv.getRange('P3:P103'), true)
+    .setAllowInvalid(false).setHelpText('從出貨單型號表選擇').build());
+  dv('狀態', SpreadsheetApp.newDataValidation().requireValueInList(STATUSES, true).setAllowInvalid(false).build());
   if (isOrders) {
     sh.getRange(2, COL['確認'] + 1, rows, 1).insertCheckboxes();
     sh.getRange(1, COL['確認'] + 1).setNote('勾選＝確認無誤，「待確認」或「建議」會變成「待出貨」');

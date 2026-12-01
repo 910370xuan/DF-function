@@ -7,7 +7,7 @@
 var LINE_SHEET = { LOG: '訊息紀錄', BIND: 'LINE帳號對照', TRIAL: 'LINE試跑', RECYCLE: '回收紀錄' };
 var RECYCLE_HEADERS = ['收到時間', '店家', '型號', '數量', '原文', '來源', '狀態', '備註'];
 var LOG_HEADERS = ['收到時間', '事件ID', '對話ID（個人或群組）', '類型', '內容', '訊息ID', '狀態', '段落ID', '判斷', '發話者ID', '發話者名稱'];
-var BIND_HEADERS = ['LINE對話ID（個人或群組）', 'LINE名稱', '店家', '第一次出現', '備註', '系統建議店家', '非經銷（勾選＝不處理）'];
+var BIND_HEADERS = ['LINE對話ID（個人或群組）', 'LINE名稱', '店家', '第一次出現', '備註', '系統建議店家', '非經銷（勾選＝不處理）', '最近訊息'];
 var LOG_COL = {}; LOG_HEADERS.forEach(function (h, i) { LOG_COL[h] = i; });
 LOG_COL['LINE使用者ID'] = LOG_COL['對話ID（個人或群組）']; // 舊名稱相容
 
@@ -65,6 +65,11 @@ function ensureBinding_(chatId, text) {
     var mine = [];
     rows.forEach(function (r, i) { if (r[0] === chatId) mine.push(i); });
     if (mine.length) {
+      mine.forEach(function (i) {
+        if (text) sh.getRange(i + 2, 8).setValue(String(text).slice(0, 120));
+        // 之前沒取得名稱：再試一次
+        if (!String(rows[i][1]).trim() || /^（無法取得/.test(String(rows[i][1]))) sh.getRange(i + 2, 2).setValue(chatDisplayName_(chatId));
+      });
       // 還沒綁定、也還沒有建議：用新訊息再試一次
       var i0 = mine[0];
       if (mine.length === 1 && !String(rows[i0][2]).trim() && !String(rows[i0][5]).trim() && text) {
@@ -74,9 +79,8 @@ function ensureBinding_(chatId, text) {
       return;
     }
   }
-  var id = String(chatId);
-  var name = /^C/.test(id) ? '群組：' + lineGroupName_(id) : /^R/.test(id) ? '多人聊天' : lineProfileName_(id);
-  sh.appendRow([chatId, name, '', new Date(), '', guessStore_(name, text), false]);
+  var name = chatDisplayName_(chatId);
+  sh.appendRow([chatId, name, '', new Date(), '', guessStore_(/^（無法取得/.test(name) ? '' : name, text), false, String(text || '').slice(0, 120)]);
   sh.getRange(sh.getLastRow(), 7).insertCheckboxes();
 }
 
@@ -172,7 +176,57 @@ function menuTidyBindings() {
     removed.push(r[1] || r[0]);
     sh.deleteRow(i + 2);
   }
-  showResult_({ message: removed.length ? '已移除 ' + removed.length + ' 個沒有訂單的 LINE 帳號：\n' + removed.reverse().join('、') : '沒有需要移除的列' });
+  var fixed = refreshBindingNames_();
+  showResult_({ message: (removed.length ? '已移除 ' + removed.length + ' 個沒有訂單的 LINE 帳號：\n' + removed.reverse().join('、') : '沒有需要移除的列') +
+    (fixed ? '\n已補上 ' + fixed + ' 列的 LINE 名稱／最近訊息' : '') });
+}
+
+/** 補上空白或取得失敗的 LINE 名稱，與「最近訊息」 */
+function refreshBindingNames_() {
+  var sh = SpreadsheetApp.getActive().getSheetByName(LINE_SHEET.BIND);
+  if (!sh || sh.getLastRow() < 2) return 0;
+  if (String(sh.getRange(1, 8).getValue()) !== '最近訊息') sh.getRange(1, 1, 1, BIND_HEADERS.length).setValues([BIND_HEADERS]).setFontWeight('bold');
+  var latest = {};
+  var log = SpreadsheetApp.getActive().getSheetByName(LINE_SHEET.LOG);
+  if (log && log.getLastRow() > 1) {
+    log.getRange(2, 1, log.getLastRow() - 1, LOG_HEADERS.length).getValues().forEach(function (r) {
+      if (r[LOG_COL['類型']] === 'text' && r[LOG_COL['判斷']] !== '本公司人員') latest[r[LOG_COL['對話ID（個人或群組）']]] = String(r[LOG_COL['內容']]).slice(0, 120);
+    });
+  }
+  var rows = sh.getRange(2, 1, sh.getLastRow() - 1, 8).getValues();
+  var n = 0;
+  rows.forEach(function (r, i) {
+    if (!r[0]) return;
+    var changed = false;
+    if (!String(r[1]).trim() || /^（無法取得/.test(String(r[1]))) {
+      var name = chatDisplayName_(r[0]);
+      if (name !== r[1]) { sh.getRange(i + 2, 2).setValue(name); changed = true; }
+    }
+    if (!String(r[7]).trim() && latest[r[0]]) { sh.getRange(i + 2, 8).setValue(latest[r[0]]); changed = true; }
+    if (changed) n++;
+  });
+  return n;
+}
+
+/**
+ * 對照表顯示用名稱；取不到時寫出原因，方便排除（例如沒設定 token、token 是測試帳號的）
+ */
+function chatDisplayName_(chatId) {
+  var id = String(chatId);
+  if (/^R/.test(id)) return '多人聊天';
+  var token = PropertiesService.getScriptProperties().getProperty('LINE_TOKEN');
+  if (!token) return '（無法取得：未設定 LINE token，請按 華暉出貨→設定金鑰）';
+  var url = /^C/.test(id) ? 'https://api.line.me/v2/bot/group/' + encodeURIComponent(id) + '/summary'
+    : 'https://api.line.me/v2/bot/profile/' + encodeURIComponent(id);
+  var res = UrlFetchApp.fetch(url, { headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true });
+  var code = res.getResponseCode();
+  if (code === 200) {
+    var j = JSON.parse(res.getContentText());
+    return /^C/.test(id) ? '群組：' + (j.groupName || '') : (j.displayName || '');
+  }
+  if (code === 401) return '（無法取得：LINE token 無效，請重新發行正式帳號的 token 並設定金鑰）';
+  if (code === 404) return '（無法取得：對方未加官方帳號好友、已封鎖，或 token 不是這個官方帳號的）';
+  return '（無法取得：LINE 回應 ' + code + '）';
 }
 
 function lineGroupName_(groupId) {
