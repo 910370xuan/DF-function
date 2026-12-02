@@ -488,7 +488,8 @@ function handleSegment_(seg, ctx, log) {
     inferred = !!sug;
     if (sug) {
       items = items.concat([{ product: sug.product, qty: res.vague.qty, pin8: 0 }]);
-      if (sug.consistent && truthy_(cfg['歷史一致自動判定']) && items.length === 1) {
+      // 只有寫「小電池／備用電池／電池」才可能直接判定；「老樣子」「同上次」「10+1」這類模糊說法一律請人工確認
+      if (sug.consistent && res.vague.small && truthy_(cfg['歷史一致自動判定']) && items.length === 1) {
         // 一直買同一款：直接判定，附註留下依據
         reasons = reasons.filter(function (x) { return !/^沒寫型號/.test(x); });
         notes.push('型號依' + sug.why);

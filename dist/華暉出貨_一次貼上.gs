@@ -1,6 +1,6 @@
 /* 華暉出貨自動化：請整份貼進 Apps Script 的 Code.gs（取代原本內容）。由 scripts/bundle.js 產生，請勿手改。 */
 
-var APP_VERSION = '2026-12-02 06:39';
+var APP_VERSION = '2026-12-02 06:42';
 
 /**
  * 純邏輯（不呼叫任何 Google 服務），Apps Script 與 Node 測試共用。
@@ -953,7 +953,7 @@ var CONFIG_DEFAULTS = [
   ['主批次時間', '10:00', ''],
   ['當日截止時間', '16:00', '截止後不再詢問補單'],
   ['週六出貨', false, ''],
-  ['歷史一致自動判定', true, '只寫「小電池×N」時，這家店最近 3 筆訂單都是同一型號就直接判定（不列待確認）；取消勾選＝一律待確認'],
+  ['歷史一致自動判定', true, '只寫「小電池／備用電池／電池×N」時，這家店最近 3 筆小電池訂單都是同一型號就直接判定；「老樣子」「同上次」「10+1」一律待確認；取消勾選＝全部待確認'],
   ['自動國定假日', true, '自動排除國定假日與補假（人事行政總處辦公日曆）；「假日」工作表只要填公司額外休假'],
   ['10+1適用型號', 'GPB-2000,GPB-2000A,GPB-2000S,DCB-6000', '逗號分隔；空白代表所有型號'],
   ['開發票價格組合', 'D(稅外加)', '客戶訊息提到統編／發票時，這張單改用的價格組合'],
@@ -2475,7 +2475,8 @@ function handleSegment_(seg, ctx, log) {
     inferred = !!sug;
     if (sug) {
       items = items.concat([{ product: sug.product, qty: res.vague.qty, pin8: 0 }]);
-      if (sug.consistent && truthy_(cfg['歷史一致自動判定']) && items.length === 1) {
+      // 只有寫「小電池／備用電池／電池」才可能直接判定；「老樣子」「同上次」「10+1」這類模糊說法一律請人工確認
+      if (sug.consistent && res.vague.small && truthy_(cfg['歷史一致自動判定']) && items.length === 1) {
         // 一直買同一款：直接判定，附註留下依據
         reasons = reasons.filter(function (x) { return !/^沒寫型號/.test(x); });
         notes.push('型號依' + sug.why);
