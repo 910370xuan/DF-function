@@ -1,6 +1,6 @@
 /* 華暉出貨自動化：請整份貼進 Apps Script 的 Code.gs（取代原本內容）。由 scripts/bundle.js 產生，請勿手改。 */
 
-var APP_VERSION = '2026-12-02 05:57';
+var APP_VERSION = '2026-12-02 06:26';
 
 /**
  * 純邏輯（不呼叫任何 Google 服務），Apps Script 與 Node 測試共用。
@@ -703,6 +703,21 @@ var Parser = (function () {
     return rows.length ? { product: rows[0].product, qty: Number(rows[0].qty), date: rows[0].date } : null;
   }
 
+  /**
+   * 這家店最近 n 筆（電池類）訂單是否都是同一個型號：是的話回傳該型號，否則空白
+   * 用於「小電池×N」：一直買同一款的店家可直接判定，不用每次都請客服確認
+   */
+  function consistentProduct(store, history, prefer, n) {
+    n = n || 3;
+    var exclude = /工具|起子|批頭|線組/;
+    var rows = (history || []).filter(function (h) { return sameStore(h.store, store) && h.product && !exclude.test(h.product); });
+    if (prefer && prefer.length) rows = rows.filter(function (h) { return prefer.indexOf(h.product) >= 0; });
+    rows.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
+    if (rows.length < n) return '';
+    var p = rows[0].product;
+    return rows.slice(0, n).every(function (h) { return h.product === p; }) ? p : '';
+  }
+
   function ymd(y, m, d) {
     var t = new Date(Date.UTC(y, m - 1, d));
     return t.getUTCFullYear() + '-' + ('0' + (t.getUTCMonth() + 1)).slice(-2) + '-' + ('0' + t.getUTCDate()).slice(-2);
@@ -894,7 +909,7 @@ var Parser = (function () {
   /** 新版才加入的對照，舊的「型號對照」工作表會自動補上 */
   var ADDED_ALIASES = ['小電池工具組', '工具組', '工具', '2000A', '2000S', 'GPB-6000', '6000', 'GBP-2000A', 'GBP-2000S', 'GBP-2000', 'GBP2000'];
 
-  return { DEFAULT_ALIASES: DEFAULT_ALIASES, ADDED_ALIASES: ADDED_ALIASES, recentFor: recentFor, storeKey: storeKey, sameStore: sameStore, topProduct: topProduct, suggestVendor: suggestVendor, extractDate: extractDate, matchStore: matchStore, matchContact: matchContact, addrKey: addrKey, extractContact: extractContact, newCustomerCombo: newCustomerCombo, normalize: normalize, parse: parse, suggestFromHistory: suggestFromHistory };
+  return { DEFAULT_ALIASES: DEFAULT_ALIASES, ADDED_ALIASES: ADDED_ALIASES, recentFor: recentFor, storeKey: storeKey, sameStore: sameStore, topProduct: topProduct, suggestVendor: suggestVendor, extractDate: extractDate, matchStore: matchStore, matchContact: matchContact, addrKey: addrKey, extractContact: extractContact, newCustomerCombo: newCustomerCombo, normalize: normalize, parse: parse, suggestFromHistory: suggestFromHistory, consistentProduct: consistentProduct };
 })();
 
 if (typeof module !== 'undefined') module.exports = Parser;
@@ -938,6 +953,7 @@ var CONFIG_DEFAULTS = [
   ['主批次時間', '10:00', ''],
   ['當日截止時間', '16:00', '截止後不再詢問補單'],
   ['週六出貨', false, ''],
+  ['歷史一致自動判定', true, '只寫「小電池×N」時，這家店最近 3 筆訂單都是同一型號就直接判定（不列待確認）；取消勾選＝一律待確認'],
   ['自動國定假日', true, '自動排除國定假日與補假（人事行政總處辦公日曆）；「假日」工作表只要填公司額外休假'],
   ['10+1適用型號', 'GPB-2000,GPB-2000A,GPB-2000S,DCB-6000', '逗號分隔；空白代表所有型號'],
   ['開發票價格組合', 'D(稅外加)', '客戶訊息提到統編／發票時，這張單改用的價格組合'],
@@ -1684,6 +1700,8 @@ function readTopTable_() {
 function suggestVague_(store, ctx) {
   var prefer = splitList_(ctx.cfg['10+1適用型號']);
   ctx.history = ctx.history || readHistory_();
+  var same = Parser.consistentProduct(store, ctx.history, prefer, 3);
+  if (same) return { product: same, why: '最近 3 筆訂單（都是 ' + same + '）', consistent: true };
   var sug = Parser.suggestFromHistory(store, ctx.history, null, prefer);
   if (sug) return { product: sug.product, why: '上一筆訂單（' + sug.date + '）' };
   ctx.top = ctx.top || readTopTable_();
@@ -1829,7 +1847,7 @@ function setupCore_() {
   CONFIG_DEFAULTS.forEach(function (d) { if (existing.indexOf(d[0]) < 0) cfg.appendRow(d); });
   var keys = cfg.getRange(1, 1, cfg.getLastRow(), 1).getValues();
   keys.forEach(function (k, i) {
-    if ([SUPPLEMENT_KEY, '週六出貨', '自動國定假日', '試跑模式', 'AI判讀', '貨運單粗體', '自動寫入庫存管理', '記錄回收'].indexOf(k[0]) >= 0) cfg.getRange(i + 1, 2).insertCheckboxes();
+    if ([SUPPLEMENT_KEY, '週六出貨', '歷史一致自動判定', '自動國定假日', '試跑模式', 'AI判讀', '貨運單粗體', '自動寫入庫存管理', '記錄回收'].indexOf(k[0]) >= 0) cfg.getRange(i + 1, 2).insertCheckboxes();
     if (k[0] === '單據編號月份' || String(k[0]).indexOf('時間') >= 0) cfg.getRange(i + 1, 2).setNumberFormat('@');
   });
 
@@ -2442,11 +2460,21 @@ function handleSegment_(seg, ctx, log) {
   var kind = res.kind;
 
   // 只說「小電池／幫我出10+1」：先查上一筆訂單，沒有再用累計最常買的型號（都免費）
-  if (res.vague && !items.length && store) {
+  // 也處理「備用電池x3 直流x1」這種一部分有型號、一部分沒寫的
+  var inferred = false;
+  if (res.vague && store) {
     var sug = suggestVague_(store, ctx);
+    inferred = !!sug;
     if (sug) {
-      items = [{ product: sug.product, qty: res.vague.qty, pin8: 0 }];
-      reasons.push('型號依' + sug.why + '推測：' + sug.product + '，請確認');
+      items = items.concat([{ product: sug.product, qty: res.vague.qty, pin8: 0 }]);
+      if (sug.consistent && truthy_(cfg['歷史一致自動判定']) && items.length === 1) {
+        // 一直買同一款：直接判定，附註留下依據
+        reasons = reasons.filter(function (x) { return !/^沒寫型號/.test(x); });
+        notes.push('型號依' + sug.why);
+        if (!reasons.length && kind === 'unclear') kind = 'order';
+      } else {
+        reasons.push('型號依' + sug.why + '推測：' + sug.product + '，請確認');
+      }
     } else {
       reasons.push('這家店沒有歷史訂單可參考，請確認型號');
     }
@@ -2502,7 +2530,7 @@ function handleSegment_(seg, ctx, log) {
   var mod = res.modification;
   var implicit = false;
   if (!mod && prev.pending.length && items.length) {
-    if (kind === 'order' && !aiUsed && !reasons.length) {
+    if (kind === 'order' && !aiUsed && !inferred && !reasons.length) {
       implicit = true; // 沒寫「改成」「再加」，但同一客戶已有未出貨的單
       var oldProducts = prev.pending.map(function (p) { return p.product; });
       mod = items.some(function (it) { return oldProducts.indexOf(it.product) >= 0; }) ? 'replace' : 'add';

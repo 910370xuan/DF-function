@@ -323,3 +323,18 @@ test('寄回／退貨訊息一律待確認', () => {
   assert.ok(r.reasons.some(x => /寄回／退換貨/.test(x)));
   assert.strictEqual(Parser.parse('DCB-6000*3 不需要工具', { today: '2026-12-02' }).kind, 'order');
 });
+
+test('最近 3 筆都是同一型號才算一致', () => {
+  const h = [
+    { store: '福城車業行', product: 'GPB-2000', qty: 10, date: '2026-10-27' },
+    { store: '福城車業行', product: 'GPB-2000', qty: 5, date: '2026-10-10' },
+    { store: '福城車業行', product: '小電池工具組', qty: 1, date: '2026-10-05' },
+    { store: '福城車業行', product: 'GPB-2000', qty: 3, date: '2026-09-01' },
+    { store: '均城車業行', product: 'GPB-2000A', qty: 10, date: '2026-10-01' },
+    { store: '均城車業行', product: 'GPB-2000', qty: 10, date: '2026-09-01' },
+    { store: '均城車業行', product: 'GPB-2000A', qty: 10, date: '2026-08-01' }
+  ];
+  assert.strictEqual(Parser.consistentProduct('福城車業行', h, null, 3), 'GPB-2000');
+  assert.strictEqual(Parser.consistentProduct('均城車業行', h, null, 3), '');
+  assert.strictEqual(Parser.consistentProduct('不存在', h, null, 3), '');
+});

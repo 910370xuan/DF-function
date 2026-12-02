@@ -255,6 +255,21 @@ var Parser = (function () {
     return rows.length ? { product: rows[0].product, qty: Number(rows[0].qty), date: rows[0].date } : null;
   }
 
+  /**
+   * 這家店最近 n 筆（電池類）訂單是否都是同一個型號：是的話回傳該型號，否則空白
+   * 用於「小電池×N」：一直買同一款的店家可直接判定，不用每次都請客服確認
+   */
+  function consistentProduct(store, history, prefer, n) {
+    n = n || 3;
+    var exclude = /工具|起子|批頭|線組/;
+    var rows = (history || []).filter(function (h) { return sameStore(h.store, store) && h.product && !exclude.test(h.product); });
+    if (prefer && prefer.length) rows = rows.filter(function (h) { return prefer.indexOf(h.product) >= 0; });
+    rows.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
+    if (rows.length < n) return '';
+    var p = rows[0].product;
+    return rows.slice(0, n).every(function (h) { return h.product === p; }) ? p : '';
+  }
+
   function ymd(y, m, d) {
     var t = new Date(Date.UTC(y, m - 1, d));
     return t.getUTCFullYear() + '-' + ('0' + (t.getUTCMonth() + 1)).slice(-2) + '-' + ('0' + t.getUTCDate()).slice(-2);
@@ -446,7 +461,7 @@ var Parser = (function () {
   /** 新版才加入的對照，舊的「型號對照」工作表會自動補上 */
   var ADDED_ALIASES = ['小電池工具組', '工具組', '工具', '2000A', '2000S', 'GPB-6000', '6000', 'GBP-2000A', 'GBP-2000S', 'GBP-2000', 'GBP2000'];
 
-  return { DEFAULT_ALIASES: DEFAULT_ALIASES, ADDED_ALIASES: ADDED_ALIASES, recentFor: recentFor, storeKey: storeKey, sameStore: sameStore, topProduct: topProduct, suggestVendor: suggestVendor, extractDate: extractDate, matchStore: matchStore, matchContact: matchContact, addrKey: addrKey, extractContact: extractContact, newCustomerCombo: newCustomerCombo, normalize: normalize, parse: parse, suggestFromHistory: suggestFromHistory };
+  return { DEFAULT_ALIASES: DEFAULT_ALIASES, ADDED_ALIASES: ADDED_ALIASES, recentFor: recentFor, storeKey: storeKey, sameStore: sameStore, topProduct: topProduct, suggestVendor: suggestVendor, extractDate: extractDate, matchStore: matchStore, matchContact: matchContact, addrKey: addrKey, extractContact: extractContact, newCustomerCombo: newCustomerCombo, normalize: normalize, parse: parse, suggestFromHistory: suggestFromHistory, consistentProduct: consistentProduct };
 })();
 
 if (typeof module !== 'undefined') module.exports = Parser;

@@ -481,11 +481,21 @@ function handleSegment_(seg, ctx, log) {
   var kind = res.kind;
 
   // 只說「小電池／幫我出10+1」：先查上一筆訂單，沒有再用累計最常買的型號（都免費）
-  if (res.vague && !items.length && store) {
+  // 也處理「備用電池x3 直流x1」這種一部分有型號、一部分沒寫的
+  var inferred = false;
+  if (res.vague && store) {
     var sug = suggestVague_(store, ctx);
+    inferred = !!sug;
     if (sug) {
-      items = [{ product: sug.product, qty: res.vague.qty, pin8: 0 }];
-      reasons.push('型號依' + sug.why + '推測：' + sug.product + '，請確認');
+      items = items.concat([{ product: sug.product, qty: res.vague.qty, pin8: 0 }]);
+      if (sug.consistent && truthy_(cfg['歷史一致自動判定']) && items.length === 1) {
+        // 一直買同一款：直接判定，附註留下依據
+        reasons = reasons.filter(function (x) { return !/^沒寫型號/.test(x); });
+        notes.push('型號依' + sug.why);
+        if (!reasons.length && kind === 'unclear') kind = 'order';
+      } else {
+        reasons.push('型號依' + sug.why + '推測：' + sug.product + '，請確認');
+      }
     } else {
       reasons.push('這家店沒有歷史訂單可參考，請確認型號');
     }
@@ -541,7 +551,7 @@ function handleSegment_(seg, ctx, log) {
   var mod = res.modification;
   var implicit = false;
   if (!mod && prev.pending.length && items.length) {
-    if (kind === 'order' && !aiUsed && !reasons.length) {
+    if (kind === 'order' && !aiUsed && !inferred && !reasons.length) {
       implicit = true; // 沒寫「改成」「再加」，但同一客戶已有未出貨的單
       var oldProducts = prev.pending.map(function (p) { return p.product; });
       mod = items.some(function (it) { return oldProducts.indexOf(it.product) >= 0; }) ? 'replace' : 'add';
