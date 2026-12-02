@@ -781,7 +781,7 @@ function readTopTable_() {
 
 /** 模糊品項（小電池／10+1）的建議：先查上一筆，沒有再用累計最常買的型號 */
 /**
- * opts.small：訊息寫的是「小電池／小電」→ 只從 GPB 系列找（不會是 DCB-6000 直流電力盒）
+ * opts.small：訊息寫的是「小電池／小電／備用電池／電池」→ 只從 GPB 系列找（不會是 DCB-6000 直流電力盒）
  * opts.skip：同一則訊息已經寫出的型號（例：「直流電力盒3個、小電池3顆」的小電池不會是直流）
  */
 function suggestVague_(store, ctx, opts) {

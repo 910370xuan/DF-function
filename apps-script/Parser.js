@@ -126,7 +126,7 @@ var Parser = (function () {
       if (!hits.length) {
         var vm = line.match(/(\d+)\s*\+\s*1/) || (VAGUE_WORDS.some(function (w) { return line.indexOf(w) >= 0; }) && line.match(new RegExp('(\\d+)\\s*' + UNIT))) ||
           line.match(/^\D{0,6}?(\d+)\s*(?:顆|個|組|台|付|副|片|入|盒|PCS)/);
-        if (vm) { vagueQty += Number(vm[1]); if (/小電/.test(line)) vagueSmall = true; } // 「小電池」＝GPB 系列，不會是直流電力盒
+        if (vm) { vagueQty += Number(vm[1]); if (/小電|電池/.test(line)) vagueSmall = true; } // 「小電池／備用電池／電池」＝GPB 系列，不會是直流電力盒
         return;
       }
       // 同一行連續的 DCB 別名（例：4pin直流電力盒、4PIN 直流）視為同一個品項

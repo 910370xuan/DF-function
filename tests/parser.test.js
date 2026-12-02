@@ -343,5 +343,6 @@ test('「小電池」標記為 GPB 系列，直流電力盒另列', () => {
   const r = Parser.parse('您好\n我要\n4p直流電力盒3個\n小電池3顆', { today: '2026-12-02' });
   assert.deepStrictEqual(r.items.map(i => i.product), ['DCB-6000']);
   assert.deepStrictEqual(r.vague, { qty: 3, small: true });
-  assert.strictEqual(Parser.parse('備用電池x3', { today: '2026-12-02' }).vague.small, false);
+  assert.strictEqual(Parser.parse('備用電池x3', { today: '2026-12-02' }).vague.small, true);
+  assert.strictEqual(Parser.parse('幫我出10+1', { today: '2026-12-02' }).vague.small, false);
 });

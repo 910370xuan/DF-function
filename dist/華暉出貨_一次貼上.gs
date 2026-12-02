@@ -1,6 +1,6 @@
 /* 華暉出貨自動化：請整份貼進 Apps Script 的 Code.gs（取代原本內容）。由 scripts/bundle.js 產生，請勿手改。 */
 
-var APP_VERSION = '2026-12-02 06:34';
+var APP_VERSION = '2026-12-02 06:39';
 
 /**
  * 純邏輯（不呼叫任何 Google 服務），Apps Script 與 Node 測試共用。
@@ -574,7 +574,7 @@ var Parser = (function () {
       if (!hits.length) {
         var vm = line.match(/(\d+)\s*\+\s*1/) || (VAGUE_WORDS.some(function (w) { return line.indexOf(w) >= 0; }) && line.match(new RegExp('(\\d+)\\s*' + UNIT))) ||
           line.match(/^\D{0,6}?(\d+)\s*(?:顆|個|組|台|付|副|片|入|盒|PCS)/);
-        if (vm) { vagueQty += Number(vm[1]); if (/小電/.test(line)) vagueSmall = true; } // 「小電池」＝GPB 系列，不會是直流電力盒
+        if (vm) { vagueQty += Number(vm[1]); if (/小電|電池/.test(line)) vagueSmall = true; } // 「小電池／備用電池／電池」＝GPB 系列，不會是直流電力盒
         return;
       }
       // 同一行連續的 DCB 別名（例：4pin直流電力盒、4PIN 直流）視為同一個品項
@@ -1698,7 +1698,7 @@ function readTopTable_() {
 
 /** 模糊品項（小電池／10+1）的建議：先查上一筆，沒有再用累計最常買的型號 */
 /**
- * opts.small：訊息寫的是「小電池／小電」→ 只從 GPB 系列找（不會是 DCB-6000 直流電力盒）
+ * opts.small：訊息寫的是「小電池／小電／備用電池／電池」→ 只從 GPB 系列找（不會是 DCB-6000 直流電力盒）
  * opts.skip：同一則訊息已經寫出的型號（例：「直流電力盒3個、小電池3顆」的小電池不會是直流）
  */
 function suggestVague_(store, ctx, opts) {
@@ -2783,9 +2783,9 @@ var AI_SYSTEM_PROMPT = [
   '- DCB-6000 沒寫 pin 數就是 4pin，pin8 填 0；明確寫 8pin 的數量才填進 pin8。',
   '- 「不需工具／不用工具」是備註，不是訂購工具；「工具」指小電池工具組。',
   '- 型號可能打錯字（GBP-2000＝GPB-2000、GPB-6000＝DCB-6000）、數量可能是中文（十顆、兩顆）或和型號分在不同行，請合在一起判斷。',
-  '- 「小電池」「小電」指 GPB 系列（GPB-2000／2000A／2000S、GPB-3600），絕對不是 DCB-6000（直流電力盒、直流、4p／8p）。',
+  '- 「小電池」「小電」「備用電池」「電池」都指 GPB 系列（GPB-2000／2000A／2000S、GPB-3600），絕對不是 DCB-6000（直流電力盒、直流、4p／8p）。',
   '- 「小電池」「小電」「備用電池」「電池」「一次20個」「幫我出10+1」等沒有型號的部分：',
-  '  若有提供這家店最近的訂單，「小電池／小電」以最近一筆 GPB 系列型號當作品項；其他說法以最近一筆電池類型號；數量照這次訊息，並在 concerns 寫「依歷史訂單推測型號」；',
+  '  若有提供這家店最近的訂單，「小電池／小電／備用電池／電池」以最近一筆 GPB 系列型號當作品項；只寫「老樣子」「10+1」等沒提到電池的，以最近一筆電池類型號；數量照這次訊息，並在 concerns 寫「依歷史訂單推測型號」；',
   '  同一則訊息已明確寫出的品項（例如「4p直流電力盒3個」）要另外列出，不可拿來當成沒寫型號那部分的答案；',
   '  沒有歷史訂單可參考時，items 留空，concerns 寫明「沒有型號」。',
   '- 圖片若是促銷文宣，請依文宣上的型號與方案判斷，並在 concerns 說明依據。',
