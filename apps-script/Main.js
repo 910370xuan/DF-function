@@ -780,12 +780,20 @@ function readTopTable_() {
 }
 
 /** 模糊品項（小電池／10+1）的建議：先查上一筆，沒有再用累計最常買的型號 */
-function suggestVague_(store, ctx) {
-  var prefer = splitList_(ctx.cfg['10+1適用型號']);
+/**
+ * opts.small：訊息寫的是「小電池／小電」→ 只從 GPB 系列找（不會是 DCB-6000 直流電力盒）
+ * opts.skip：同一則訊息已經寫出的型號（例：「直流電力盒3個、小電池3顆」的小電池不會是直流）
+ */
+function suggestVague_(store, ctx, opts) {
+  opts = opts || {};
+  var skip = opts.skip || [];
+  var bad = function (p) { return skip.indexOf(p) >= 0 || (opts.small && /DCB|直流/i.test(p)); };
+  var prefer = splitList_(ctx.cfg['10+1適用型號']).filter(function (p) { return !bad(p); });
+  var exclude = { test: function (p) { return /工具|起子|批頭|線組/.test(p) || bad(p); } };
   ctx.history = ctx.history || readHistory_();
-  var same = Parser.consistentProduct(store, ctx.history, prefer, 3);
+  var same = Parser.consistentProduct(store, ctx.history, prefer, 3, exclude);
   if (same) return { product: same, why: '最近 3 筆訂單（都是 ' + same + '）', consistent: true };
-  var sug = Parser.suggestFromHistory(store, ctx.history, null, prefer);
+  var sug = Parser.suggestFromHistory(store, ctx.history, exclude, prefer);
   if (sug) return { product: sug.product, why: '上一筆訂單（' + sug.date + '）' };
   ctx.top = ctx.top || readTopTable_();
   var top = Parser.topProduct(store, ctx.top, prefer);

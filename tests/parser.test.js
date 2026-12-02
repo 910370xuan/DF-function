@@ -63,14 +63,14 @@ test('微霖：詢問句不算訂單', () => {
 test('傑瑞：幫我出10+1 / 要3付工具 → 查上一筆', () => {
   const r = p('幫我出10+1\n然後要3付工具');
   assert.strictEqual(r.kind, 'unclear');
-  assert.deepStrictEqual(r.vague, { qty: 10 });
+  assert.deepStrictEqual(r.vague, { qty: 10, small: false });
   assert.deepStrictEqual(r.items, [{ product: '小電池工具組', qty: 3, pin8: 0 }]);
 });
 
 test('麒鎮：小電10+1 → 查上一筆', () => {
   const r = p('小電10+1');
   assert.strictEqual(r.kind, 'unclear');
-  assert.deepStrictEqual(r.vague, { qty: 10 });
+  assert.deepStrictEqual(r.vague, { qty: 10, small: true });
 });
 
 test('麒鎮：直流10+1 記下個月帳 → 附註，不用確認', () => {
@@ -337,4 +337,11 @@ test('最近 3 筆都是同一型號才算一致', () => {
   assert.strictEqual(Parser.consistentProduct('福城車業行', h, null, 3), 'GPB-2000');
   assert.strictEqual(Parser.consistentProduct('均城車業行', h, null, 3), '');
   assert.strictEqual(Parser.consistentProduct('不存在', h, null, 3), '');
+});
+
+test('「小電池」標記為 GPB 系列，直流電力盒另列', () => {
+  const r = Parser.parse('您好\n我要\n4p直流電力盒3個\n小電池3顆', { today: '2026-12-02' });
+  assert.deepStrictEqual(r.items.map(i => i.product), ['DCB-6000']);
+  assert.deepStrictEqual(r.vague, { qty: 3, small: true });
+  assert.strictEqual(Parser.parse('備用電池x3', { today: '2026-12-02' }).vague.small, false);
 });

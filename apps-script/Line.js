@@ -484,7 +484,7 @@ function handleSegment_(seg, ctx, log) {
   // 也處理「備用電池x3 直流x1」這種一部分有型號、一部分沒寫的
   var inferred = false;
   if (res.vague && store) {
-    var sug = suggestVague_(store, ctx);
+    var sug = suggestVague_(store, ctx, { small: res.vague.small, skip: items.map(function (it) { return it.product; }) });
     inferred = !!sug;
     if (sug) {
       items = items.concat([{ product: sug.product, qty: res.vague.qty, pin8: 0 }]);
@@ -796,8 +796,10 @@ var AI_SYSTEM_PROMPT = [
   '- DCB-6000 沒寫 pin 數就是 4pin，pin8 填 0；明確寫 8pin 的數量才填進 pin8。',
   '- 「不需工具／不用工具」是備註，不是訂購工具；「工具」指小電池工具組。',
   '- 型號可能打錯字（GBP-2000＝GPB-2000、GPB-6000＝DCB-6000）、數量可能是中文（十顆、兩顆）或和型號分在不同行，請合在一起判斷。',
-  '- 「小電池」「小電」「備用電池」「電池」「一次20個」「幫我出10+1」等沒有型號的訊息：',
-  '  若有提供這家店最近的訂單，以最近一筆電池類型號（GPB-2000／A／S、DCB-6000、GPB-3600）當作品項，數量照這次訊息，並在 concerns 寫「依歷史訂單推測型號」；',
+  '- 「小電池」「小電」指 GPB 系列（GPB-2000／2000A／2000S、GPB-3600），絕對不是 DCB-6000（直流電力盒、直流、4p／8p）。',
+  '- 「小電池」「小電」「備用電池」「電池」「一次20個」「幫我出10+1」等沒有型號的部分：',
+  '  若有提供這家店最近的訂單，「小電池／小電」以最近一筆 GPB 系列型號當作品項；其他說法以最近一筆電池類型號；數量照這次訊息，並在 concerns 寫「依歷史訂單推測型號」；',
+  '  同一則訊息已明確寫出的品項（例如「4p直流電力盒3個」）要另外列出，不可拿來當成沒寫型號那部分的答案；',
   '  沒有歷史訂單可參考時，items 留空，concerns 寫明「沒有型號」。',
   '- 圖片若是促銷文宣，請依文宣上的型號與方案判斷，並在 concerns 說明依據。',
   '- 詢問、道謝、匯款通知、催貨、客訴不是訂單：is_order 為 false、items 留空。',

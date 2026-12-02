@@ -1,6 +1,6 @@
 /* 華暉出貨自動化：請整份貼進 Apps Script 的 Code.gs（取代原本內容）。由 scripts/bundle.js 產生，請勿手改。 */
 
-var APP_VERSION = '2026-12-02 06:26';
+var APP_VERSION = '2026-12-02 06:34';
 
 /**
  * 純邏輯（不呼叫任何 Google 服務），Apps Script 與 Node 測試共用。
@@ -565,7 +565,7 @@ var Parser = (function () {
     raw = raw.replace(NO_TOOL, ' '); // 「不需工具」是備註，不是品項
     var lines = raw.split(/[\n\r,，、；;。]+/).map(function (l) { return l.trim(); }).filter(String);
     var items = [], reasons = [], notes = [];
-    var vagueQty = 0, pendingDcb = false, mentioned = false, noQty = [];
+    var vagueQty = 0, vagueSmall = false, pendingDcb = false, mentioned = false, noQty = [];
 
     lines.forEach(function (line) {
       if (isQuestion(line)) return; // 詢問句不算下單
@@ -574,7 +574,7 @@ var Parser = (function () {
       if (!hits.length) {
         var vm = line.match(/(\d+)\s*\+\s*1/) || (VAGUE_WORDS.some(function (w) { return line.indexOf(w) >= 0; }) && line.match(new RegExp('(\\d+)\\s*' + UNIT))) ||
           line.match(/^\D{0,6}?(\d+)\s*(?:顆|個|組|台|付|副|片|入|盒|PCS)/);
-        if (vm) vagueQty += Number(vm[1]);
+        if (vm) { vagueQty += Number(vm[1]); if (/小電/.test(line)) vagueSmall = true; } // 「小電池」＝GPB 系列，不會是直流電力盒
         return;
       }
       // 同一行連續的 DCB 別名（例：4pin直流電力盒、4PIN 直流）視為同一個品項
@@ -664,7 +664,7 @@ var Parser = (function () {
 
     if (modification === 'cancel' && kind === 'not_order') kind = 'unclear';
     if (recycle && merged.length) kind = 'recycle';
-    return { kind: kind, items: merged, notes: unique(notes), reasons: unique(reasons), vague: vagueQty ? { qty: vagueQty } : null,
+    return { kind: kind, items: merged, notes: unique(notes), reasons: unique(reasons), vague: vagueQty ? { qty: vagueQty, small: vagueSmall } : null,
       shipDate: shipDate, priceCombo: priceCombo, modification: modification };
   }
 
@@ -707,9 +707,9 @@ var Parser = (function () {
    * 這家店最近 n 筆（電池類）訂單是否都是同一個型號：是的話回傳該型號，否則空白
    * 用於「小電池×N」：一直買同一款的店家可直接判定，不用每次都請客服確認
    */
-  function consistentProduct(store, history, prefer, n) {
+  function consistentProduct(store, history, prefer, n, exclude) {
     n = n || 3;
-    var exclude = /工具|起子|批頭|線組/;
+    exclude = exclude || /工具|起子|批頭|線組/;
     var rows = (history || []).filter(function (h) { return sameStore(h.store, store) && h.product && !exclude.test(h.product); });
     if (prefer && prefer.length) rows = rows.filter(function (h) { return prefer.indexOf(h.product) >= 0; });
     rows.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
@@ -1697,12 +1697,20 @@ function readTopTable_() {
 }
 
 /** 模糊品項（小電池／10+1）的建議：先查上一筆，沒有再用累計最常買的型號 */
-function suggestVague_(store, ctx) {
-  var prefer = splitList_(ctx.cfg['10+1適用型號']);
+/**
+ * opts.small：訊息寫的是「小電池／小電」→ 只從 GPB 系列找（不會是 DCB-6000 直流電力盒）
+ * opts.skip：同一則訊息已經寫出的型號（例：「直流電力盒3個、小電池3顆」的小電池不會是直流）
+ */
+function suggestVague_(store, ctx, opts) {
+  opts = opts || {};
+  var skip = opts.skip || [];
+  var bad = function (p) { return skip.indexOf(p) >= 0 || (opts.small && /DCB|直流/i.test(p)); };
+  var prefer = splitList_(ctx.cfg['10+1適用型號']).filter(function (p) { return !bad(p); });
+  var exclude = { test: function (p) { return /工具|起子|批頭|線組/.test(p) || bad(p); } };
   ctx.history = ctx.history || readHistory_();
-  var same = Parser.consistentProduct(store, ctx.history, prefer, 3);
+  var same = Parser.consistentProduct(store, ctx.history, prefer, 3, exclude);
   if (same) return { product: same, why: '最近 3 筆訂單（都是 ' + same + '）', consistent: true };
-  var sug = Parser.suggestFromHistory(store, ctx.history, null, prefer);
+  var sug = Parser.suggestFromHistory(store, ctx.history, exclude, prefer);
   if (sug) return { product: sug.product, why: '上一筆訂單（' + sug.date + '）' };
   ctx.top = ctx.top || readTopTable_();
   var top = Parser.topProduct(store, ctx.top, prefer);
@@ -2463,7 +2471,7 @@ function handleSegment_(seg, ctx, log) {
   // 也處理「備用電池x3 直流x1」這種一部分有型號、一部分沒寫的
   var inferred = false;
   if (res.vague && store) {
-    var sug = suggestVague_(store, ctx);
+    var sug = suggestVague_(store, ctx, { small: res.vague.small, skip: items.map(function (it) { return it.product; }) });
     inferred = !!sug;
     if (sug) {
       items = items.concat([{ product: sug.product, qty: res.vague.qty, pin8: 0 }]);
@@ -2775,8 +2783,10 @@ var AI_SYSTEM_PROMPT = [
   '- DCB-6000 沒寫 pin 數就是 4pin，pin8 填 0；明確寫 8pin 的數量才填進 pin8。',
   '- 「不需工具／不用工具」是備註，不是訂購工具；「工具」指小電池工具組。',
   '- 型號可能打錯字（GBP-2000＝GPB-2000、GPB-6000＝DCB-6000）、數量可能是中文（十顆、兩顆）或和型號分在不同行，請合在一起判斷。',
-  '- 「小電池」「小電」「備用電池」「電池」「一次20個」「幫我出10+1」等沒有型號的訊息：',
-  '  若有提供這家店最近的訂單，以最近一筆電池類型號（GPB-2000／A／S、DCB-6000、GPB-3600）當作品項，數量照這次訊息，並在 concerns 寫「依歷史訂單推測型號」；',
+  '- 「小電池」「小電」指 GPB 系列（GPB-2000／2000A／2000S、GPB-3600），絕對不是 DCB-6000（直流電力盒、直流、4p／8p）。',
+  '- 「小電池」「小電」「備用電池」「電池」「一次20個」「幫我出10+1」等沒有型號的部分：',
+  '  若有提供這家店最近的訂單，「小電池／小電」以最近一筆 GPB 系列型號當作品項；其他說法以最近一筆電池類型號；數量照這次訊息，並在 concerns 寫「依歷史訂單推測型號」；',
+  '  同一則訊息已明確寫出的品項（例如「4p直流電力盒3個」）要另外列出，不可拿來當成沒寫型號那部分的答案；',
   '  沒有歷史訂單可參考時，items 留空，concerns 寫明「沒有型號」。',
   '- 圖片若是促銷文宣，請依文宣上的型號與方案判斷，並在 concerns 說明依據。',
   '- 詢問、道謝、匯款通知、催貨、客訴不是訂單：is_order 為 false、items 留空。',

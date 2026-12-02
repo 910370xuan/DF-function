@@ -117,7 +117,7 @@ var Parser = (function () {
     raw = raw.replace(NO_TOOL, ' '); // 「不需工具」是備註，不是品項
     var lines = raw.split(/[\n\r,，、；;。]+/).map(function (l) { return l.trim(); }).filter(String);
     var items = [], reasons = [], notes = [];
-    var vagueQty = 0, pendingDcb = false, mentioned = false, noQty = [];
+    var vagueQty = 0, vagueSmall = false, pendingDcb = false, mentioned = false, noQty = [];
 
     lines.forEach(function (line) {
       if (isQuestion(line)) return; // 詢問句不算下單
@@ -126,7 +126,7 @@ var Parser = (function () {
       if (!hits.length) {
         var vm = line.match(/(\d+)\s*\+\s*1/) || (VAGUE_WORDS.some(function (w) { return line.indexOf(w) >= 0; }) && line.match(new RegExp('(\\d+)\\s*' + UNIT))) ||
           line.match(/^\D{0,6}?(\d+)\s*(?:顆|個|組|台|付|副|片|入|盒|PCS)/);
-        if (vm) vagueQty += Number(vm[1]);
+        if (vm) { vagueQty += Number(vm[1]); if (/小電/.test(line)) vagueSmall = true; } // 「小電池」＝GPB 系列，不會是直流電力盒
         return;
       }
       // 同一行連續的 DCB 別名（例：4pin直流電力盒、4PIN 直流）視為同一個品項
@@ -216,7 +216,7 @@ var Parser = (function () {
 
     if (modification === 'cancel' && kind === 'not_order') kind = 'unclear';
     if (recycle && merged.length) kind = 'recycle';
-    return { kind: kind, items: merged, notes: unique(notes), reasons: unique(reasons), vague: vagueQty ? { qty: vagueQty } : null,
+    return { kind: kind, items: merged, notes: unique(notes), reasons: unique(reasons), vague: vagueQty ? { qty: vagueQty, small: vagueSmall } : null,
       shipDate: shipDate, priceCombo: priceCombo, modification: modification };
   }
 
@@ -259,9 +259,9 @@ var Parser = (function () {
    * 這家店最近 n 筆（電池類）訂單是否都是同一個型號：是的話回傳該型號，否則空白
    * 用於「小電池×N」：一直買同一款的店家可直接判定，不用每次都請客服確認
    */
-  function consistentProduct(store, history, prefer, n) {
+  function consistentProduct(store, history, prefer, n, exclude) {
     n = n || 3;
-    var exclude = /工具|起子|批頭|線組/;
+    exclude = exclude || /工具|起子|批頭|線組/;
     var rows = (history || []).filter(function (h) { return sameStore(h.store, store) && h.product && !exclude.test(h.product); });
     if (prefer && prefer.length) rows = rows.filter(function (h) { return prefer.indexOf(h.product) >= 0; });
     rows.sort(function (a, b) { return String(b.date).localeCompare(String(a.date)); });
