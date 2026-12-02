@@ -316,3 +316,10 @@ test('LINE 名稱比對負責人：單一、多家、只有稱謂不比對', () 
   assert.deepStrictEqual(Parser.matchContact('李宗光', v), []);
   assert.deepStrictEqual(Parser.matchContact('明', v), []);
 });
+
+test('寄回／退貨訊息一律待確認', () => {
+  const r = Parser.parse('寄18顆直流回去', { today: '2026-12-02' });
+  assert.strictEqual(r.kind, 'unclear');
+  assert.ok(r.reasons.some(x => /寄回／退換貨/.test(x)));
+  assert.strictEqual(Parser.parse('DCB-6000*3 不需要工具', { today: '2026-12-02' }).kind, 'order');
+});

@@ -78,24 +78,49 @@ var CONFIG_DEFAULTS = [
 /* ───────────── 選單與觸發 ───────────── */
 
 function onOpen() {
-  SpreadsheetApp.getUi().createMenu('華暉出貨')
-    .addItem('產生今日主批次', 'menuMainBatch')
-    .addItem('產生補單', 'menuSupplement')
+  var ui = SpreadsheetApp.getUi();
+  ui.createMenu('華暉出貨')
+    .addItem('📖 使用說明', 'menuHelp')
     .addSeparator()
-    .addItem('解析測試（貼訊息試辨識）', 'runParseTest')
-    .addItem('立即處理 LINE 訊息', 'menuProcessLine')
-    .addItem('設定金鑰（LINE／Claude）', 'menuSetKeys')
-    .addItem('AI 連線測試', 'menuTestAi')
-    .addItem('AI 判讀測試（解析測試的訊息）', 'menuCompareModels')
-    .addItem('同步廠商清冊', 'syncVendors')
-    .addItem('更新國定假日', 'menuRefreshHolidays')
-    .addItem('整理 LINE帳號對照（移除沒有訂單的帳號）', 'menuTidyBindings')
-    .addItem('清理產單暫存試算表', 'cleanupTempSheets')
-    .addItem('整理表格外觀', 'menuFormatSheets')
+    .addItem('🖨 補印今天的出貨單（10:00 後新增的訂單）', 'menuSupplement')
+    .addItem('🔄 立刻整理 LINE 訊息（不用等 5 分鐘）', 'menuProcessLine')
+    .addItem('🔢 取得下一個單據編號（手打出貨單時）', 'reserveOrderNo')
     .addSeparator()
-    .addItem('取得下一個單據編號（手打出貨單用）', 'reserveOrderNo')
-    .addItem('初始化／修復工作表與排程', 'menuSetup')
+    .addSubMenu(ui.createMenu('🧪 測試（管理者）')
+      .addItem('解析測試（貼訊息試辨識）', 'runParseTest')
+      .addItem('AI 判讀測試（解析測試的訊息）', 'menuCompareModels')
+      .addItem('AI 連線測試', 'menuTestAi'))
+    .addSubMenu(ui.createMenu('⚙ 維護（管理者）')
+      .addItem('重新產生今日主批次（10:00 沒產單時）', 'menuMainBatch')
+      .addItem('同步廠商清冊', 'syncVendors')
+      .addItem('更新國定假日', 'menuRefreshHolidays')
+      .addItem('整理 LINE帳號對照', 'menuTidyBindings')
+      .addItem('整理表格外觀', 'menuFormatSheets')
+      .addItem('清理產單暫存試算表', 'cleanupTempSheets')
+      .addItem('設定金鑰（LINE／Claude）', 'menuSetKeys')
+      .addItem('初始化／修復工作表與排程', 'menuSetup'))
     .addToUi();
+}
+
+/** 給第一次使用的同事看的說明 */
+function menuHelp() {
+  var html = '<div style="font-family:Arial,\'Noto Sans TC\',sans-serif;font-size:14px;line-height:1.7">' +
+    '<h3 style="margin:0 0 8px">每天只要做這些</h3>' +
+    '<ol>' +
+    '<li><b>照常回 LINE。</b>系統每 5 分鐘自動把訂單整理進「出貨清單」。</li>' +
+    '<li><b>10:00</b> 自動產生出貨單／貨運單 PDF 並寄 Email → 列印、出貨。</li>' +
+    '<li><b>12:00 起每小時</b>，有需要確認的才會收到 Email：<ul>' +
+    '<li>「出貨清單」黃色＝<b>待確認</b>：核對店家、型號、數量（都可下拉選），沒問題就勾最右邊「確認」。</li>' +
+    '<li>問要不要<b>補單</b>：需要就按選單「補印今天的出貨單」。</li></ul></li>' +
+    '<li><b>LINE帳號對照</b>：新的 LINE 帳號下單時，系統用 LINE 名稱比對廠商清冊的聯絡人，先填好店家；' +
+    '核對後勾「<b>確認店家</b>」，這個帳號的訂單才會進出貨清單。不是經銷店家就勾「非經銷」。</li>' +
+    '<li><b>新客戶待建檔</b>：補齊資料後勾「確認建檔」，會寫進主檔廠商清冊並綁定 LINE。</li>' +
+    '</ol>' +
+    '<h3 style="margin:12px 0 8px">狀態代表什麼</h3>' +
+    '<ul><li>待出貨：10:00 會產單</li><li>待確認：系統不確定，請核對後勾「確認」</li><li>已產單：已印過</li>' +
+    '<li>已手打／暫緩／取消：不會產單</li></ul>' +
+    '<p style="color:#666">「測試」「維護」選單是管理者用的，平常不用按。</p></div>';
+  SpreadsheetApp.getUi().showModalDialog(HtmlService.createHtmlOutput(html).setWidth(560).setHeight(560), '華暉出貨：使用說明');
 }
 
 function menuMainBatch() { showResult_(runBatch_('主批次', { manual: true })); }
@@ -146,8 +171,8 @@ function onEditInstalled(e) {
     closeDraftAsNonDealer_(r.getSheet().getRange(r.getRow(), 1).getValue());
     return;
   }
-  if (r.getSheet().getName() === LINE_SHEET.BIND && r.getColumn() === 3 && r.getRow() > 1 && String(r.getValue()).trim()) {
-    applyBinding_(r.getSheet().getRange(r.getRow(), 1).getValue(), String(r.getValue()).trim());
+  if (r.getSheet().getName() === LINE_SHEET.BIND && r.getColumn() === BIND_OK && r.getRow() > 1 && r.getValue() === true) {
+    confirmBinding_(r.getSheet(), r.getRow());
     return;
   }
   if (r.getSheet().getName() !== SHEET.CONFIG || r.getColumn() !== 2) return;

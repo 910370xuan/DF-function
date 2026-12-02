@@ -34,8 +34,13 @@ function formatSheets_() {
     var sh = ss.getSheetByName(LINE_SHEET.BIND);
     if (!sh) return;
     if (sh.getLastColumn() < 7 || !String(sh.getRange(1, 7).getValue()).trim()) sh.getRange(1, 1, 1, BIND_HEADERS.length).setValues([BIND_HEADERS]).setFontWeight('bold');
-    if (String(sh.getRange(1, 8).getValue()) !== '最近訊息') sh.getRange(1, 1, 1, BIND_HEADERS.length).setValues([BIND_HEADERS]).setFontWeight('bold');
-    formatSimple_(sh, { 1: 60, 2: 220, 3: 240, 4: 150, 5: 170, 6: 280, 7: 120, 8: 360 }, [1]);
+    migrateBindConfirm_(sh);
+    formatSimple_(sh, { 1: 60, 2: 220, 3: 240, 4: 110, 5: 150, 6: 260, 7: 110, 8: 320, 9: 150 }, [1, 4]);
+    sh.getRange(2, BIND_OK, sh.getMaxRows() - 1, 1).insertCheckboxes();
+    sh.getRange(1, 3).setNote('系統用 LINE 名稱比對廠商清冊聯絡人先填好；不對就從下拉選單改');
+    sh.getRange(1, BIND_OK).setNote('核對店家後勾選：這個 LINE 的訂單才會進出貨清單');
+    sh.setConditionalFormatRules([SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=AND($A2<>"",$I2<>TRUE,$G2<>TRUE)')
+      .setBackground('#fff6e0').setRanges([sh.getRange(2, 1, sh.getMaxRows() - 1, BIND_OK)]).build()]);
     sh.getRange(2, 8, sh.getMaxRows() - 1, 1).setWrap(true).setFontColor('#5b6676');
     try { refreshBindingNames_(); } catch (e) { console.error('補 LINE 名稱', e); }
     sh.getRange(2, 7, sh.getMaxRows() - 1, 1).insertCheckboxes();
@@ -154,7 +159,7 @@ function buildOverview_() {
     ['📦 待出貨（下次 10:00 產單）', '=COUNTIFS(' + O + st + ':' + st + ',"待出貨",' + O + dt + ':' + dt + ',"<="&TODAY())'],
     ['🗓 之後出貨的待出貨', '=COUNTIFS(' + O + st + ':' + st + ',"待出貨",' + O + dt + ':' + dt + ',">"&TODAY())'],
     ['🧪 LINE 試跑：建議／待確認', '=COUNTIF(' + T + st + ':' + st + ',"建議")&" ／ "&COUNTIF(' + T + st + ':' + st + ',"待確認")'],
-    ['👤 尚未綁定店家的 LINE 帳號', '=COUNTIFS(' + B + 'A2:A,"<>",' + B + 'C2:C,"")'],
+    ['👤 等待確認店家的 LINE 帳號', '=COUNTIFS(' + B + 'A2:A,"<>",' + B + 'I2:I,"<>TRUE",' + B + 'G2:G,"<>TRUE")'],
     ['', '']
   ];
   sh.getRange(1, 1, cells.length, 2).setValues(cells);
@@ -176,7 +181,7 @@ function buildOverview_() {
   var c = function (h) { return 'Col' + (COL[h] + 1); };
   q(10, '待確認清單', '=IFERROR(QUERY({' + O + 'A2:Z},"select ' + [c('店家'), c('型號'), c('數量'), c('出貨日'), c('附註'), c('系統訊息')].join(',') +
     ' where ' + c('狀態') + '=\'待確認\' label ' + c('店家') + ' \'店家\',' + c('型號') + ' \'型號\',' + c('數量') + ' \'數量\',' + c('出貨日') + ' \'出貨日\',' + c('附註') + ' \'附註\',' + c('系統訊息') + ' \'原因／原文\'",0),"（沒有待確認）")');
-  q(30, '尚未綁定店家的 LINE 帳號（到「LINE帳號對照」選店家）', '=IFERROR(QUERY({' + B + 'A2:G},"select Col2, Col6, Col4 where Col1 is not null and Col3 is null and (Col7 is null or Col7 = false) label Col2 \'LINE名稱\', Col6 \'系統建議店家\', Col4 \'第一次出現\'",0),"（全部已綁定）")');
+  q(30, '等待確認店家的 LINE 帳號（到「LINE帳號對照」核對店家後勾「確認店家」）', '=IFERROR(QUERY({' + B + 'A2:I},"select Col2, Col3, Col8 where Col1 is not null and (Col9 is null or Col9 = false) and (Col7 is null or Col7 = false) label Col2 \'LINE名稱\', Col3 \'店家（系統建議）\', Col8 \'最近訊息\'",0),"（全部已確認）")');
   q(42, '最近 5 次產單', '=IFERROR(QUERY(SORT({' + R + 'A2:J},2,FALSE),"select Col1, Col3, Col4, Col8, Col10, Col6 where Col1 is not null limit 5 label Col1 \'批次\', Col3 \'類型\', Col4 \'店家數\', Col8 \'出貨單Excel\', Col10 \'貨運單Excel\', Col6 \'出貨單PDF\'",0),"（尚未產單）")');
   sh.getRange('A11:G28').setWrap(true).setVerticalAlignment('top');
   sh.setTabColor('#1f4e9c');

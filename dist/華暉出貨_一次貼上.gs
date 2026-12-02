@@ -1,6 +1,6 @@
 /* 華暉出貨自動化：請整份貼進 Apps Script 的 Code.gs（取代原本內容）。由 scripts/bundle.js 產生，請勿手改。 */
 
-var APP_VERSION = '2026-12-01 03:02';
+var APP_VERSION = '2026-12-02 02:35';
 
 /**
  * 純邏輯（不呼叫任何 Google 服務），Apps Script 與 Node 測試共用。
@@ -651,7 +651,9 @@ var Parser = (function () {
     // 回收：不是訂單，另外記錄（之後回收折抵用）；同時有訂貨字眼才當訂單並提醒
     var recycle = /回收/.test(raw);
     if (recycle && /訂|叫貨|出貨|要\s*\d/.test(raw)) { reasons.push('訊息同時提到回收，請確認'); recycle = false; }
-    if (vagueQty) reasons.push('沒寫型號（' + vagueQty + ' 個），需查上一筆訂單');
+    // 寄回／退貨／換貨：多半不是新訂單，一律請客服確認（也不會自動當成改單取消舊單）
+    if (/寄.{0,12}回(去|來|給你|公司)?|寄回|退回|退貨|換貨|退換/.test(raw)) reasons.push('訊息提到寄回／退換貨，可能不是新訂單，請確認');
+    if (vagueQty) reasons.push('沒寫型號（' + vagueQty + ' 個），將依這家店的歷史訂單推測');
 
     var kind;
     if (!merged.length && !vagueQty && !opts.hasImage && !mentioned) kind = 'not_order';
@@ -1065,24 +1067,49 @@ var CONFIG_DEFAULTS = [
 /* ───────────── 選單與觸發 ───────────── */
 
 function onOpen() {
-  SpreadsheetApp.getUi().createMenu('華暉出貨')
-    .addItem('產生今日主批次', 'menuMainBatch')
-    .addItem('產生補單', 'menuSupplement')
+  var ui = SpreadsheetApp.getUi();
+  ui.createMenu('華暉出貨')
+    .addItem('📖 使用說明', 'menuHelp')
     .addSeparator()
-    .addItem('解析測試（貼訊息試辨識）', 'runParseTest')
-    .addItem('立即處理 LINE 訊息', 'menuProcessLine')
-    .addItem('設定金鑰（LINE／Claude）', 'menuSetKeys')
-    .addItem('AI 連線測試', 'menuTestAi')
-    .addItem('AI 判讀測試（解析測試的訊息）', 'menuCompareModels')
-    .addItem('同步廠商清冊', 'syncVendors')
-    .addItem('更新國定假日', 'menuRefreshHolidays')
-    .addItem('整理 LINE帳號對照（移除沒有訂單的帳號）', 'menuTidyBindings')
-    .addItem('清理產單暫存試算表', 'cleanupTempSheets')
-    .addItem('整理表格外觀', 'menuFormatSheets')
+    .addItem('🖨 補印今天的出貨單（10:00 後新增的訂單）', 'menuSupplement')
+    .addItem('🔄 立刻整理 LINE 訊息（不用等 5 分鐘）', 'menuProcessLine')
+    .addItem('🔢 取得下一個單據編號（手打出貨單時）', 'reserveOrderNo')
     .addSeparator()
-    .addItem('取得下一個單據編號（手打出貨單用）', 'reserveOrderNo')
-    .addItem('初始化／修復工作表與排程', 'menuSetup')
+    .addSubMenu(ui.createMenu('🧪 測試（管理者）')
+      .addItem('解析測試（貼訊息試辨識）', 'runParseTest')
+      .addItem('AI 判讀測試（解析測試的訊息）', 'menuCompareModels')
+      .addItem('AI 連線測試', 'menuTestAi'))
+    .addSubMenu(ui.createMenu('⚙ 維護（管理者）')
+      .addItem('重新產生今日主批次（10:00 沒產單時）', 'menuMainBatch')
+      .addItem('同步廠商清冊', 'syncVendors')
+      .addItem('更新國定假日', 'menuRefreshHolidays')
+      .addItem('整理 LINE帳號對照', 'menuTidyBindings')
+      .addItem('整理表格外觀', 'menuFormatSheets')
+      .addItem('清理產單暫存試算表', 'cleanupTempSheets')
+      .addItem('設定金鑰（LINE／Claude）', 'menuSetKeys')
+      .addItem('初始化／修復工作表與排程', 'menuSetup'))
     .addToUi();
+}
+
+/** 給第一次使用的同事看的說明 */
+function menuHelp() {
+  var html = '<div style="font-family:Arial,\'Noto Sans TC\',sans-serif;font-size:14px;line-height:1.7">' +
+    '<h3 style="margin:0 0 8px">每天只要做這些</h3>' +
+    '<ol>' +
+    '<li><b>照常回 LINE。</b>系統每 5 分鐘自動把訂單整理進「出貨清單」。</li>' +
+    '<li><b>10:00</b> 自動產生出貨單／貨運單 PDF 並寄 Email → 列印、出貨。</li>' +
+    '<li><b>12:00 起每小時</b>，有需要確認的才會收到 Email：<ul>' +
+    '<li>「出貨清單」黃色＝<b>待確認</b>：核對店家、型號、數量（都可下拉選），沒問題就勾最右邊「確認」。</li>' +
+    '<li>問要不要<b>補單</b>：需要就按選單「補印今天的出貨單」。</li></ul></li>' +
+    '<li><b>LINE帳號對照</b>：新的 LINE 帳號下單時，系統用 LINE 名稱比對廠商清冊的聯絡人，先填好店家；' +
+    '核對後勾「<b>確認店家</b>」，這個帳號的訂單才會進出貨清單。不是經銷店家就勾「非經銷」。</li>' +
+    '<li><b>新客戶待建檔</b>：補齊資料後勾「確認建檔」，會寫進主檔廠商清冊並綁定 LINE。</li>' +
+    '</ol>' +
+    '<h3 style="margin:12px 0 8px">狀態代表什麼</h3>' +
+    '<ul><li>待出貨：10:00 會產單</li><li>待確認：系統不確定，請核對後勾「確認」</li><li>已產單：已印過</li>' +
+    '<li>已手打／暫緩／取消：不會產單</li></ul>' +
+    '<p style="color:#666">「測試」「維護」選單是管理者用的，平常不用按。</p></div>';
+  SpreadsheetApp.getUi().showModalDialog(HtmlService.createHtmlOutput(html).setWidth(560).setHeight(560), '華暉出貨：使用說明');
 }
 
 function menuMainBatch() { showResult_(runBatch_('主批次', { manual: true })); }
@@ -1133,8 +1160,8 @@ function onEditInstalled(e) {
     closeDraftAsNonDealer_(r.getSheet().getRange(r.getRow(), 1).getValue());
     return;
   }
-  if (r.getSheet().getName() === LINE_SHEET.BIND && r.getColumn() === 3 && r.getRow() > 1 && String(r.getValue()).trim()) {
-    applyBinding_(r.getSheet().getRange(r.getRow(), 1).getValue(), String(r.getValue()).trim());
+  if (r.getSheet().getName() === LINE_SHEET.BIND && r.getColumn() === BIND_OK && r.getRow() > 1 && r.getValue() === true) {
+    confirmBinding_(r.getSheet(), r.getRow());
     return;
   }
   if (r.getSheet().getName() !== SHEET.CONFIG || r.getColumn() !== 2) return;
@@ -2067,7 +2094,9 @@ function showResult_(res) {
 var LINE_SHEET = { LOG: '訊息紀錄', BIND: 'LINE帳號對照', TRIAL: 'LINE試跑', RECYCLE: '回收紀錄' };
 var RECYCLE_HEADERS = ['收到時間', '店家', '型號', '數量', '原文', '來源', '狀態', '備註'];
 var LOG_HEADERS = ['收到時間', '事件ID', '對話ID（個人或群組）', '類型', '內容', '訊息ID', '狀態', '段落ID', '判斷', '發話者ID', '發話者名稱'];
-var BIND_HEADERS = ['LINE對話ID（個人或群組）', 'LINE名稱', '店家', '第一次出現', '備註', '系統建議店家', '非經銷（勾選＝不處理）', '最近訊息'];
+var BIND_HEADERS = ['LINE對話ID（個人或群組）', 'LINE名稱', '店家', '第一次出現', '備註', '系統建議店家', '非經銷（勾選＝不處理）', '最近訊息', '確認店家（勾選後訂單進出貨清單）'];
+var BIND_OK = 9; // 「確認店家」欄（第 I 欄）
+var PARKED = '等待確認店家';
 var LOG_COL = {}; LOG_HEADERS.forEach(function (h, i) { LOG_COL[h] = i; });
 LOG_COL['LINE使用者ID'] = LOG_COL['對話ID（個人或群組）']; // 舊名稱相容
 
@@ -2133,15 +2162,21 @@ function ensureBinding_(chatId, text) {
       // 還沒綁定、也還沒有建議：用新訊息再試一次
       var i0 = mine[0];
       if (mine.length === 1 && !String(rows[i0][2]).trim() && !String(rows[i0][5]).trim() && text) {
-        var sug = guessStore_(rows[i0][1], text);
+        var nm = /^（無法取得/.test(String(rows[i0][1])) ? '' : rows[i0][1];
+        var sug = guessStore_(nm, text);
         if (sug) sh.getRange(i0 + 2, 6).setValue(sug);
+        var one = guessStoreName_(nm, text);
+        if (one) sh.getRange(i0 + 2, 3).setValue(one);
       }
       return;
     }
   }
   var name = chatDisplayName_(chatId);
-  sh.appendRow([chatId, name, '', new Date(), '', guessStore_(/^（無法取得/.test(name) ? '' : name, text), false, String(text || '').slice(0, 120)]);
+  var nm2 = /^（無法取得/.test(name) ? '' : name;
+  // 店家欄先填系統建議（只對到一家時），人工核對後勾「確認店家」
+  sh.appendRow([chatId, name, guessStoreName_(nm2, text), new Date(), '', guessStore_(nm2, text), false, String(text || '').slice(0, 120), false]);
   sh.getRange(sh.getLastRow(), 7).insertCheckboxes();
+  sh.getRange(sh.getLastRow(), BIND_OK).insertCheckboxes();
 }
 
 /**
@@ -2193,6 +2228,59 @@ function closeDraftAsNonDealer_(chatId) {
       draft.getRange(i + 2, NC['狀態'] + 1).setValue('非經銷，不需建檔');
     }
   });
+}
+
+/** 只對到一家時回傳店名（預先填入店家欄），否則空白 */
+function guessStoreName_(lineName, text) {
+  var vendors = readVendorInfo_();
+  var name = String(lineName || '').replace(/^群組：/, '');
+  var hay = [name, text || ''].join(' ');
+  var byContact = Parser.matchContact(name, vendors);
+  if (byContact.length === 1) return byContact[0];
+  if (byContact.length > 1) return Parser.matchStore(hay, vendors, byContact) || '';
+  return Parser.matchStore(hay, vendors) || '';
+}
+
+/**
+ * 勾「確認店家」：綁定生效，等待中的訊息重新處理，訂單進出貨清單（試跑模式則進 LINE試跑）
+ */
+function confirmBinding_(sh, row) {
+  var r = sh.getRange(row, 1, 1, BIND_OK).getValues()[0];
+  var store = String(r[2]).trim();
+  if (!store) {
+    sh.getRange(row, BIND_OK).setValue(false);
+    sh.getRange(row, 5).setValue('請先在「店家」欄選擇店家，再勾確認');
+    return;
+  }
+  sh.getRange(row, 5).setValue('已確認 ' + Utilities.formatDate(new Date(), TZ, 'MM/dd HH:mm'));
+  applyBinding_(r[0], store);
+  releaseParked_(r[0]);
+}
+
+/** 把等待確認店家的訊息改回「未處理」並立即處理 */
+function releaseParked_(chatId) {
+  var log = SpreadsheetApp.getActive().getSheetByName(LINE_SHEET.LOG);
+  if (!log || log.getLastRow() < 2) return 0;
+  var data = log.getRange(2, 1, log.getLastRow() - 1, LOG_HEADERS.length).getValues();
+  var n = 0;
+  data.forEach(function (r, i) {
+    if (r[LOG_COL['對話ID（個人或群組）']] === chatId && r[LOG_COL['狀態']] === PARKED) {
+      log.getRange(i + 2, LOG_COL['狀態'] + 1, 1, 3).setValues([['未處理', '', '']]);
+      n++;
+    }
+  });
+  if (n) processLine_(true);
+  return n;
+}
+
+/** 舊版對照表沒有「確認店家」欄：已選店家的列視為已確認 */
+function migrateBindConfirm_(sh) {
+  if (String(sh.getRange(1, BIND_OK).getValue()).trim()) return;
+  sh.getRange(1, 1, 1, BIND_HEADERS.length).setValues([BIND_HEADERS]).setFontWeight('bold');
+  if (sh.getLastRow() < 2) return;
+  var n = sh.getLastRow() - 1;
+  var st = sh.getRange(2, 3, n, 1).getValues();
+  sh.getRange(2, BIND_OK, n, 1).insertCheckboxes().setValues(st.map(function (r) { return [!!String(r[0]).trim()]; }));
 }
 
 /** 勾了「非經銷」的對話：訊息一律不處理 */
@@ -2370,13 +2458,13 @@ function processLine_(force) {
     cfg: cfg, aliases: readAliases_(), products: unique_(readProducts_()), holidays: readHolidays_(),
     bindings: readBindings_(), vendorInfo: readVendorInfo_(), agents: agents, history: null, today: fmtDate_(new Date())
   };
-  var counts = { order: 0, unclear: 0, not_order: 0, recycle: 0 };
+  var counts = { order: 0, unclear: 0, not_order: 0, recycle: 0, parked: 0 };
   segs.forEach(function (seg) {
     var kind = handleSegment_(seg, ctx, log);
     counts[kind]++;
   });
   notifyUnbound_();
-  return '處理 ' + segs.length + ' 段對話：明確 ' + counts.order + '、待確認 ' + counts.unclear + '、非訂單 ' + counts.not_order + '、回收 ' + counts.recycle +
+  return '處理 ' + segs.length + ' 段對話：明確 ' + counts.order + '、待確認 ' + counts.unclear + '、非訂單 ' + counts.not_order + '、回收 ' + counts.recycle + (counts.parked ? '、等待確認店家 ' + counts.parked : '') +
     (msgs.length && !segs.length ? '（客戶可能還在輸入，' + (cfg['合併等待分鐘'] || 10) + ' 分鐘沒有新訊息後才會處理）' : '');
 }
 
@@ -2414,8 +2502,21 @@ function handleSegment_(seg, ctx, log) {
     store = Parser.matchStore(text, ctx.vendorInfo, bound);
     if (!store) storeNote = '這個帳號／群組綁了多家店（' + bound.join('、') + '），訊息沒寫是哪一家，請選擇店家';
   }
+  var unbound = !agent && !bound.length;
+  var park = function () {
+    // 還沒確認店家：訊息先保留，人工在「LINE帳號對照」勾「確認店家」後才產生訂單
+    ensureBinding_(chat, text);
+    var nm = bindingName_(chat);
+    nm = /^（無法取得/.test(nm) ? '' : nm;
+    if (!guessStore_(nm, text)) draftNewCustomer_(chat, text, res, res.items);
+    seg.msgs.forEach(function (m) {
+      log.getRange(m.row, LOG_COL['狀態'] + 1, 1, 3).setValues([[PARKED, segId, '等待確認店家']]);
+    });
+    return 'parked';
+  };
   if (res.kind === 'recycle') {
     // 回收不是訂單：寫入主檔當月回收統計（日期、客戶、數量），打勾留給人工
+    if (unbound && !Parser.matchStore(text, ctx.vendorInfo)) return park();
     ensureBinding_(chat, text);
     if (!truthy_(cfg['記錄回收'])) { mark('回收（不處理）'); return 'recycle'; }
     var rStore = store || Parser.matchStore(text, ctx.vendorInfo) || (text.split('回收')[0] || '').trim();
@@ -2444,7 +2545,9 @@ function handleSegment_(seg, ctx, log) {
     }
   }
   // 還是判斷不了（沒有品項、或有圖片）才交給 Claude
+  var aiUsed = false;
   if (kind === 'unclear' && truthy_(cfg['AI判讀']) && (!items.length || images.length)) {
+    aiUsed = true;
     var ai = askClaude_(text, images, ctx, store);
     if (ai.error) {
       reasons.push('AI 判讀失敗：' + ai.error);
@@ -2460,7 +2563,7 @@ function handleSegment_(seg, ctx, log) {
       reasons.push('品項由 AI 判讀，請核對');
     }
   }
-  ensureBinding_(chat, text); // 確定是訂單才建立帳號對照
+  if (unbound) return park();
   if (storeNote) reasons.push(storeNote);
   else if (!store && !agent) {
     var hint = guessStore_(bindingName_(chat), text);
@@ -2492,9 +2595,14 @@ function handleSegment_(seg, ctx, log) {
   var mod = res.modification;
   var implicit = false;
   if (!mod && prev.pending.length && items.length) {
-    implicit = true; // 沒寫「改成」「再加」，但同一客戶已有未出貨的單
-    var oldProducts = prev.pending.map(function (p) { return p.product; });
-    mod = items.some(function (it) { return oldProducts.indexOf(it.product) >= 0; }) ? 'replace' : 'add';
+    if (kind === 'order' && !aiUsed && !reasons.length) {
+      implicit = true; // 沒寫「改成」「再加」，但同一客戶已有未出貨的單
+      var oldProducts = prev.pending.map(function (p) { return p.product; });
+      mod = items.some(function (it) { return oldProducts.indexOf(it.product) >= 0; }) ? 'replace' : 'add';
+    } else {
+      // 這筆本身不明確（例如寄回、詢問、AI 判讀）：不自動取消舊單，只提醒
+      reasons.push('這個客戶還有未出貨的訂單（舊單未更動），請確認這筆是追加、改單或不是訂單');
+    }
   }
   if (mod === 'cancel') {
     if (prev.pending.length) {
@@ -2576,10 +2684,11 @@ function readAgentChats_() {
 function readBindings_() {
   var sh = ensureSheet_(LINE_SHEET.BIND, BIND_HEADERS);
   var map = {};
+  migrateBindConfirm_(sh);
   if (sh.getLastRow() < 2) return map;
-  sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues().forEach(function (r) {
+  sh.getRange(2, 1, sh.getLastRow() - 1, BIND_OK).getValues().forEach(function (r) {
     var st = String(r[2]).trim();
-    if (!r[0] || !st) return;
+    if (!r[0] || !st || r[BIND_OK - 1] !== true) return; // 要勾「確認店家」才生效
     map[r[0]] = map[r[0]] || [];
     if (map[r[0]].indexOf(st) < 0) map[r[0]].push(st);
   });
@@ -2616,22 +2725,23 @@ function applyBinding_(userId, store) {
 function notifyUnbound_() {
   var sh = ensureSheet_(LINE_SHEET.BIND, BIND_HEADERS);
   if (sh.getLastRow() < 2) return;
-  var data = sh.getRange(2, 1, sh.getLastRow() - 1, Math.max(6, Math.min(7, sh.getLastColumn()))).getValues();
+  migrateBindConfirm_(sh);
+  var data = sh.getRange(2, 1, sh.getLastRow() - 1, BIND_OK).getValues();
   var agentsNow = readAgentChats_();
   var fresh = [];
   data.forEach(function (r, i) {
-    if (r[0] && !String(r[2]).trim() && r[6] !== true && String(r[4]).indexOf('已通知') < 0 && !/業務|代訂/.test(String(r[4])) && !agentsNow[r[0]]) {
+    if (r[0] && r[BIND_OK - 1] !== true && r[6] !== true && String(r[4]).indexOf('已通知') < 0 && String(r[4]).indexOf('已確認') < 0 && !/業務|代訂/.test(String(r[4])) && !agentsNow[r[0]]) {
       fresh.push(r);
       sh.getRange(i + 2, 5).setValue('已通知 ' + Utilities.formatDate(new Date(), TZ, 'MM/dd HH:mm'));
     }
   });
   if (!fresh.length) return;
-  notify_('【出貨】有 ' + fresh.length + ' 個新的 LINE 帳號，請選擇店家',
-    '<p>以下 LINE 帳號第一次傳了像訂單的訊息，請到「' + LINE_SHEET.BIND + '」工作表的「店家」欄選擇是哪一家店（選一次即可）。系統建議先用 LINE 名稱比對廠商清冊的負責人，再比對店名／地址：</p><ul>' +
+  notify_('【出貨】有 ' + fresh.length + ' 個 LINE 帳號的訂單等待確認店家',
+    '<p>以下 LINE 帳號傳了訂單，但還沒確認是哪一家店。<b>訂單先保留，確認店家後才會出現在出貨清單</b>。系統已用 LINE 名稱比對廠商清冊的聯絡人：</p><ul>' +
     fresh.map(function (r) {
-      return '<li>' + esc_(r[1] || '（未取得名稱）') + (r[5] ? '　→ 系統建議：<b>' + esc_(r[5]) + '</b>' : '　→ 找不到相符店名') + '</li>';
-    }).join('') + '</ul><p>建議正確的話，在「店家」欄選同一家即可。<b>不是經銷店家</b>（一般消費者、廠商）請勾最後一欄「非經銷」，之後這個帳號的訊息都不處理。找不到的話若是<b>新客戶</b>：請先在主檔「廠商清冊」建檔（店名、地址、電話、收款條件、價格組合），' +
-    '系統產單前會自動同步，再回來選擇店家。這個帳號在綁定前收到的訂單，綁定後會自動補上店家。</p>' +
+      return '<li>' + esc_(r[1] || '（未取得名稱）') + '：「' + esc_(String(r[7] || '').slice(0, 40)) + '」' + (r[5] ? '　→ 系統建議：<b>' + esc_(r[5]) + '</b>' : '　→ 找不到相符店家') + '</li>';
+    }).join('') + '</ul><p>請到「' + LINE_SHEET.BIND + '」：<b>店家</b>欄核對（不對就從下拉選單改），再勾<b>確認店家</b>，訂單會立刻進出貨清單。<br>' +
+    '不是經銷店家（一般消費者、廠商）：勾「非經銷」。新客戶：到「新客戶待建檔」補資料後勾「確認建檔」。</p>' +
     '<p><a href="' + SpreadsheetApp.getActive().getUrl() + '">開啟華暉出貨自動化</a></p>', []);
 }
 
@@ -3064,10 +3174,12 @@ function bindChat_(chatId, lineName, store) {
   var rows = n > 0 ? sh.getRange(2, 1, n, 3).getValues() : [];
   var done = false;
   for (var i = 0; i < rows.length; i++) {
-    if (rows[i][0] === chatId && !String(rows[i][2]).trim()) { sh.getRange(i + 2, 3).setValue(store); done = true; break; }
+    if (rows[i][0] === chatId && !String(rows[i][2]).trim()) { sh.getRange(i + 2, 3).setValue(store); sh.getRange(i + 2, BIND_OK).setValue(true); done = true; break; }
+    if (rows[i][0] === chatId && String(rows[i][2]).trim() === store) { sh.getRange(i + 2, BIND_OK).setValue(true); done = true; break; }
   }
-  if (!done) sh.appendRow([chatId, lineName, store, new Date(), '新客戶建檔', '']);
+  if (!done) sh.appendRow([chatId, lineName, store, new Date(), '新客戶建檔', '', false, '', true]);
   applyBinding_(chatId, store);
+  releaseParked_(chatId);
 }
 
 function formatNewCustomerSheet_(sh) {
@@ -3288,8 +3400,13 @@ function formatSheets_() {
     var sh = ss.getSheetByName(LINE_SHEET.BIND);
     if (!sh) return;
     if (sh.getLastColumn() < 7 || !String(sh.getRange(1, 7).getValue()).trim()) sh.getRange(1, 1, 1, BIND_HEADERS.length).setValues([BIND_HEADERS]).setFontWeight('bold');
-    if (String(sh.getRange(1, 8).getValue()) !== '最近訊息') sh.getRange(1, 1, 1, BIND_HEADERS.length).setValues([BIND_HEADERS]).setFontWeight('bold');
-    formatSimple_(sh, { 1: 60, 2: 220, 3: 240, 4: 150, 5: 170, 6: 280, 7: 120, 8: 360 }, [1]);
+    migrateBindConfirm_(sh);
+    formatSimple_(sh, { 1: 60, 2: 220, 3: 240, 4: 110, 5: 150, 6: 260, 7: 110, 8: 320, 9: 150 }, [1, 4]);
+    sh.getRange(2, BIND_OK, sh.getMaxRows() - 1, 1).insertCheckboxes();
+    sh.getRange(1, 3).setNote('系統用 LINE 名稱比對廠商清冊聯絡人先填好；不對就從下拉選單改');
+    sh.getRange(1, BIND_OK).setNote('核對店家後勾選：這個 LINE 的訂單才會進出貨清單');
+    sh.setConditionalFormatRules([SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=AND($A2<>"",$I2<>TRUE,$G2<>TRUE)')
+      .setBackground('#fff6e0').setRanges([sh.getRange(2, 1, sh.getMaxRows() - 1, BIND_OK)]).build()]);
     sh.getRange(2, 8, sh.getMaxRows() - 1, 1).setWrap(true).setFontColor('#5b6676');
     try { refreshBindingNames_(); } catch (e) { console.error('補 LINE 名稱', e); }
     sh.getRange(2, 7, sh.getMaxRows() - 1, 1).insertCheckboxes();
@@ -3408,7 +3525,7 @@ function buildOverview_() {
     ['📦 待出貨（下次 10:00 產單）', '=COUNTIFS(' + O + st + ':' + st + ',"待出貨",' + O + dt + ':' + dt + ',"<="&TODAY())'],
     ['🗓 之後出貨的待出貨', '=COUNTIFS(' + O + st + ':' + st + ',"待出貨",' + O + dt + ':' + dt + ',">"&TODAY())'],
     ['🧪 LINE 試跑：建議／待確認', '=COUNTIF(' + T + st + ':' + st + ',"建議")&" ／ "&COUNTIF(' + T + st + ':' + st + ',"待確認")'],
-    ['👤 尚未綁定店家的 LINE 帳號', '=COUNTIFS(' + B + 'A2:A,"<>",' + B + 'C2:C,"")'],
+    ['👤 等待確認店家的 LINE 帳號', '=COUNTIFS(' + B + 'A2:A,"<>",' + B + 'I2:I,"<>TRUE",' + B + 'G2:G,"<>TRUE")'],
     ['', '']
   ];
   sh.getRange(1, 1, cells.length, 2).setValues(cells);
@@ -3430,7 +3547,7 @@ function buildOverview_() {
   var c = function (h) { return 'Col' + (COL[h] + 1); };
   q(10, '待確認清單', '=IFERROR(QUERY({' + O + 'A2:Z},"select ' + [c('店家'), c('型號'), c('數量'), c('出貨日'), c('附註'), c('系統訊息')].join(',') +
     ' where ' + c('狀態') + '=\'待確認\' label ' + c('店家') + ' \'店家\',' + c('型號') + ' \'型號\',' + c('數量') + ' \'數量\',' + c('出貨日') + ' \'出貨日\',' + c('附註') + ' \'附註\',' + c('系統訊息') + ' \'原因／原文\'",0),"（沒有待確認）")');
-  q(30, '尚未綁定店家的 LINE 帳號（到「LINE帳號對照」選店家）', '=IFERROR(QUERY({' + B + 'A2:G},"select Col2, Col6, Col4 where Col1 is not null and Col3 is null and (Col7 is null or Col7 = false) label Col2 \'LINE名稱\', Col6 \'系統建議店家\', Col4 \'第一次出現\'",0),"（全部已綁定）")');
+  q(30, '等待確認店家的 LINE 帳號（到「LINE帳號對照」核對店家後勾「確認店家」）', '=IFERROR(QUERY({' + B + 'A2:I},"select Col2, Col3, Col8 where Col1 is not null and (Col9 is null or Col9 = false) and (Col7 is null or Col7 = false) label Col2 \'LINE名稱\', Col3 \'店家（系統建議）\', Col8 \'最近訊息\'",0),"（全部已確認）")');
   q(42, '最近 5 次產單', '=IFERROR(QUERY(SORT({' + R + 'A2:J},2,FALSE),"select Col1, Col3, Col4, Col8, Col10, Col6 where Col1 is not null limit 5 label Col1 \'批次\', Col3 \'類型\', Col4 \'店家數\', Col8 \'出貨單Excel\', Col10 \'貨運單Excel\', Col6 \'出貨單PDF\'",0),"（尚未產單）")');
   sh.getRange('A11:G28').setWrap(true).setVerticalAlignment('top');
   sh.setTabColor('#1f4e9c');

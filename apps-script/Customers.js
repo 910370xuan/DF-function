@@ -132,10 +132,12 @@ function bindChat_(chatId, lineName, store) {
   var rows = n > 0 ? sh.getRange(2, 1, n, 3).getValues() : [];
   var done = false;
   for (var i = 0; i < rows.length; i++) {
-    if (rows[i][0] === chatId && !String(rows[i][2]).trim()) { sh.getRange(i + 2, 3).setValue(store); done = true; break; }
+    if (rows[i][0] === chatId && !String(rows[i][2]).trim()) { sh.getRange(i + 2, 3).setValue(store); sh.getRange(i + 2, BIND_OK).setValue(true); done = true; break; }
+    if (rows[i][0] === chatId && String(rows[i][2]).trim() === store) { sh.getRange(i + 2, BIND_OK).setValue(true); done = true; break; }
   }
-  if (!done) sh.appendRow([chatId, lineName, store, new Date(), '新客戶建檔', '']);
+  if (!done) sh.appendRow([chatId, lineName, store, new Date(), '新客戶建檔', '', false, '', true]);
   applyBinding_(chatId, store);
+  releaseParked_(chatId);
 }
 
 function formatNewCustomerSheet_(sh) {

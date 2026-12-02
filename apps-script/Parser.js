@@ -203,7 +203,9 @@ var Parser = (function () {
     // 回收：不是訂單，另外記錄（之後回收折抵用）；同時有訂貨字眼才當訂單並提醒
     var recycle = /回收/.test(raw);
     if (recycle && /訂|叫貨|出貨|要\s*\d/.test(raw)) { reasons.push('訊息同時提到回收，請確認'); recycle = false; }
-    if (vagueQty) reasons.push('沒寫型號（' + vagueQty + ' 個），需查上一筆訂單');
+    // 寄回／退貨／換貨：多半不是新訂單，一律請客服確認（也不會自動當成改單取消舊單）
+    if (/寄.{0,12}回(去|來|給你|公司)?|寄回|退回|退貨|換貨|退換/.test(raw)) reasons.push('訊息提到寄回／退換貨，可能不是新訂單，請確認');
+    if (vagueQty) reasons.push('沒寫型號（' + vagueQty + ' 個），將依這家店的歷史訂單推測');
 
     var kind;
     if (!merged.length && !vagueQty && !opts.hasImage && !mentioned) kind = 'not_order';
