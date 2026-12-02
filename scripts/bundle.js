@@ -9,7 +9,6 @@ const out = [
   "var APP_VERSION = '" + version + "';",
   read('Core.js'),
   read('Parser.js'),
-  read('Xlsx.js'),
   read('Main.js'),
   read('Line.js'),
   read('Customers.js'),

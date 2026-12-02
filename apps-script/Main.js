@@ -1,5 +1,5 @@
 /**
- * 華暉出貨自動化（第一階段）：出貨清單 → 出貨單 PDF / Excel、貨運單 PDF → Email
+ * 華暉出貨自動化（第一階段）：出貨清單 → 出貨單、貨運單 PDF → Email
  * 綁定在獨立的「華暉出貨自動化」試算表，不改動日常作業的主檔。
  */
 
@@ -38,9 +38,6 @@ var CONFIG_DEFAULTS = [
   ['週六出貨', false, ''],
   ['自動國定假日', true, '自動排除國定假日與補假（人事行政總處辦公日曆）；「假日」工作表只要填公司額外休假'],
   ['10+1適用型號', 'GPB-2000,GPB-2000A,GPB-2000S,DCB-6000', '逗號分隔；空白代表所有型號'],
-  ['輸出Excel', false, '另存 Excel 檔（出貨單、貨運單）；平常列印用 PDF 即可'],
-  ['Excel字型', '微軟正黑體', 'Excel 列印檔使用的字型（在 Windows 的 Excel 開啟列印）'],
-  ['輸出PDF', true, '列印用 PDF（A4、68%、置中）'],
   ['開發票價格組合', 'D(稅外加)', '客戶訊息提到統編／發票時，這張單改用的價格組合'],
   ['出貨單列印列', '1-57', '第一聯＋第二聯印在同一頁（對應原本第 57 列的分頁符號）'],
   ['出貨單列印欄數', 9, 'A～I 欄'],
@@ -232,19 +229,10 @@ function runBatch_(type, opts) {
     var name = batchId + '_' + type;
     var invParams = printParams_(mustSheet_(SHEET.INVOICE), Number(cfg['出貨單列印欄數']) || 9, cfg['出貨單縮放比例'], cfg);
     var lblParams = printParams_(mustSheet_(SHEET.LABEL), Number(cfg['貨運單列印欄數']) || 9, cfg['貨運單縮放比例'], cfg);
-    var wantPdf = truthy_(cfg['輸出PDF']), wantXlsx = truthy_(cfg['輸出Excel']);
-    if (!wantPdf && !wantXlsx) wantXlsx = true;
-    var xlsxOpt = function (pct) {
-      return { font: String(cfg['Excel字型'] || '').trim(), scale: Number(pct) || 68, center: String(cfg['水平對齊']).trim() !== '靠左',
-        margins: { top: Number(cfg['列印上下邊界']) || 0.75, bottom: Number(cfg['列印上下邊界']) || 0.75 } };
-    };
-    var invPdf = wantPdf ? folder.createFile(exportBlob_(invSS.getId(), 'pdf', invParams).setName('出貨單_' + name + '.pdf')) : null;
-    var lblPdf = wantPdf ? folder.createFile(exportBlob_(lblSS.getId(), 'pdf', lblParams).setName('貨運單_' + name + '.pdf')) : null;
-    var invXlsx = wantXlsx ? folder.createFile(printXlsx_(invSS.getId(), '出貨單_' + name + '.xlsx', xlsxOpt(cfg['出貨單縮放比例']))) : null;
-    var lblXlsx = wantXlsx ? folder.createFile(printXlsx_(lblSS.getId(), '貨運單_' + name + '.xlsx',
-      Object.assign(xlsxOpt(cfg['貨運單縮放比例']), { bold: truthy_(cfg['貨運單粗體']) }))) : null;
+    var invPdf = folder.createFile(exportBlob_(invSS.getId(), 'pdf', invParams).setName('出貨單_' + name + '.pdf'));
+    var lblPdf = folder.createFile(exportBlob_(lblSS.getId(), 'pdf', lblParams).setName('貨運單_' + name + '.pdf'));
     var url = function (f) { return f ? f.getUrl() : ''; };
-    var attachments = [invXlsx, lblXlsx, invPdf, lblPdf].filter(Boolean).map(function (f) { return f.getBlob(); });
+    var attachments = [invPdf, lblPdf].map(function (f) { return f.getBlob(); });
 
     // 全部成功才寫回：編號、訂單狀態、批次紀錄
     setConfig_('單據編號月份', state.month);
@@ -253,8 +241,8 @@ function runBatch_(type, opts) {
     ss.getSheetByName(SHEET.BATCHES).appendRow([
       batchId, new Date(), type, built.groups.length,
       built.groups.map(function (g) { return g.orderNo; }).join(', '),
-      url(invPdf), url(lblPdf), url(invXlsx),
-      Session.getEffectiveUser().getEmail(), url(lblXlsx)
+      url(invPdf), url(lblPdf), '',
+      Session.getEffectiveUser().getEmail(), ''
     ]);
 
     try { markRecycleUsed_(fresh, today); } catch (e) { recycleNote += '<p>⚠ 回收統計備註註明失敗，請手動註明已折抵：' + esc_(e && e.message || e) + '</p>'; }
@@ -375,22 +363,7 @@ function newOutput_(ss, name) {
   return out;
 }
 
-/** 匯出 Excel 並套用列印設定（字型、縮放、置中） */
-function printXlsx_(ssId, fileName, opt) {
-  var blobs = Utilities.unzip(exportBlob_(ssId, 'xlsx', '').setContentType('application/zip'));
-  var out = blobs.map(function (b) {
-    var n = b.getName();
-    if (n === 'xl/styles.xml' || n === 'xl/sharedStrings.xml' || Xlsx.isSheetPath(n)) {
-      var patched = Xlsx.patchFiles([{ name: n, text: b.getDataAsString('UTF-8') }], opt)[0].text;
-      return Utilities.newBlob(patched, 'application/xml', n);
-    }
-    return b;
-  });
-  out.sort(function (a, b) { return a.getName() === '[Content_Types].xml' ? -1 : b.getName() === '[Content_Types].xml' ? 1 : 0; });
-  return Utilities.zip(out, fileName).setContentType('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-}
-
-/** 出貨單列印範圍內的公式全部轉成值（Excel 開啟時不會重算出不同結果，例如 DATEVALUE） */
+/** 出貨單列印範圍內的公式全部轉成值（匯出時不會重算出不同結果，例如 DATEVALUE） */
 function freezeAll_(sheet, page, lastCol) {
   var rng = sheet.getRange(page.start, 1, page.end - page.start + 1, lastCol);
   var f = rng.getFormulas();
@@ -449,7 +422,7 @@ function cleanupTempSheets() {
     var f = it.next();
     if (re.test(f.getName())) { f.setTrashed(true); n++; }
   }
-  showResult_({ message: '已把 ' + n + ' 個暫存試算表移到垃圾桶（30 天內可還原）。PDF 與 Excel 檔不受影響。' });
+  showResult_({ message: '已把 ' + n + ' 個暫存試算表移到垃圾桶（30 天內可還原）。PDF 檔不受影響。' });
 }
 
 /** 只把引用其他工作表（廠商清冊）的公式轉成值；同表公式（價格、聯單、圖片）保留 */
@@ -535,7 +508,19 @@ function supplementSection_(today) {
 
 /* ───────────── 讀寫工作表 ───────────── */
 
-function readConfig_() {
+/**
+ * 同一次執行內重複讀取的資料只讀一次（每次執行開始時自動清空）
+ * 寫入時記得更新：setConfig_ 會同步更新、syncVendors 會清掉廠商快取
+ */
+var MEMO = {};
+function memo_(key, fn) {
+  if (!Object.prototype.hasOwnProperty.call(MEMO, key)) MEMO[key] = fn();
+  return MEMO[key];
+}
+
+function readConfig_() { return memo_('cfg', readConfigRaw_); }
+
+function readConfigRaw_() {
   var sh = mustSheet_(SHEET.CONFIG);
   var vals = sh.getRange(2, 1, Math.max(sh.getLastRow() - 1, 1), 2).getValues();
   var cfg = {};
@@ -557,6 +542,7 @@ function setConfig_(key, value) {
       var cell = sh.getRange(i + 1, 2);
       if (key === '單據編號月份') cell.setNumberFormat('@');
       cell.setValue(value);
+      if (MEMO.cfg) MEMO.cfg[key] = value;
       return;
     }
   }
@@ -621,7 +607,9 @@ function markGenerated_(orders, groups, batchId) {
 }
 
 /** 廠商清冊：只採用 A 欄有序號的店家（沒有序號的視為停用或重複資料） */
-function readVendorInfo_() {
+function readVendorInfo_() { return memo_('vendors', readVendorInfoRaw_); }
+
+function readVendorInfoRaw_() {
   var sh = mustSheet_(SHEET.VENDORS);
   if (sh.getLastRow() < 2) return [];
   return sh.getRange(2, 1, sh.getLastRow() - 1, 6).getValues()
@@ -638,13 +626,17 @@ function readCombos_() {
     .map(function (r) { return String(r[0]).trim(); }).filter(String);
 }
 
-function readProducts_() {
+function readProducts_() { return memo_('products', readProductsRaw_); }
+
+function readProductsRaw_() {
   return mustSheet_(SHEET.INVOICE).getRange('P3:P103').getValues()
     .map(function (r) { return String(r[0]).trim(); }).filter(String);
 }
 
 /** 不出貨日＝「假日」工作表 A 欄（公司額外休假）＋自動抓的國定假日 */
-function readHolidays_() {
+function readHolidays_() { return memo_('holidays', readHolidaysRaw_); }
+
+function readHolidaysRaw_() {
   var sh = mustSheet_(SHEET.HOLIDAYS);
   var manual = sh.getLastRow() < 2 ? [] : sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues()
     .map(function (r) { return isDate_(r[0]) ? fmtDate_(r[0]) : Core.normalizeDate(r[0]); }).filter(String);
@@ -714,6 +706,7 @@ function mainIds_() {
 }
 
 function syncVendors() {
+  delete MEMO.vendors; // 同步後重新讀取
   var id = mainIds_()[0];
   if (!id) throw new Error('請先在「設定」填入主檔試算表ID');
   var src = SpreadsheetApp.openById(id).getSheetByName(SHEET.VENDORS);
@@ -732,7 +725,9 @@ function syncVendors() {
 
 /* ───────────── 訊息解析（第二階段的規則層，先提供測試用） ───────────── */
 
-function readAliases_() {
+function readAliases_() { return memo_('aliases', readAliasesRaw_); }
+
+function readAliasesRaw_() {
   var sh = SpreadsheetApp.getActive().getSheetByName(SHEET.ALIASES);
   if (!sh || sh.getLastRow() < 2) return Parser.DEFAULT_ALIASES;
   return sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues()
@@ -920,41 +915,7 @@ function setupCore_() {
   });
 
   var cfg = ensureSheet_(SHEET.CONFIG, ['項目', '值', '說明']);
-  var obsolete = ['待確認提醒時間', '出貨單第一聯列', '出貨單第二聯列', '列印欄數', '出貨單PDF參數', '貨運單PDF參數', '出貨單列印設定', '貨運單列印設定', 'PDF字型', '出貨單字型', '貨運單字型'];
-  // 依使用者決定改用 Haiku、只測一個模型（只改一次）
-  if (!PropertiesService.getScriptProperties().getProperty('haiku1')) {
-    for (var rh = 2; rh <= cfg.getLastRow(); rh++) {
-      var kh = cfg.getRange(rh, 1).getValue();
-      if (kh === 'AI模型') cfg.getRange(rh, 2).setValue('claude-haiku-5-5');
-      if (kh === 'AI比較模型') cfg.getRange(rh, 2).setValue('');
-    }
-    PropertiesService.getScriptProperties().setProperty('haiku1', '1');
-  }
-  // 回收改為寫入主檔回收統計：舊版預設不勾選的「記錄回收」改為勾選一次
-  if (!PropertiesService.getScriptProperties().getProperty('recycle2')) {
-    for (var ry = 2; ry <= cfg.getLastRow(); ry++) {
-      if (cfg.getRange(ry, 1).getValue() === '記錄回收') cfg.getRange(ry, 2, 1, 2).setValues([[true, '「XX回收電力盒*N」寫入主檔「N月電力盒回收統計」（日期、客戶、數量）；備註「折貨款」且未打勾的，下次產單自動折抵']]);
-    }
-    PropertiesService.getScriptProperties().setProperty('recycle2', '1');
-  }
-  // 改為只出 PDF：舊版預設勾選的「輸出Excel」取消一次
-  if (!PropertiesService.getScriptProperties().getProperty('pdfOnly1')) {
-    for (var rx = 2; rx <= cfg.getLastRow(); rx++) {
-      if (cfg.getRange(rx, 1).getValue() === '輸出Excel') cfg.getRange(rx, 2, 1, 2).setValues([[false, '另存 Excel 檔（出貨單、貨運單）；平常列印用 PDF 即可']]);
-    }
-    PropertiesService.getScriptProperties().setProperty('pdfOnly1', '1');
-  }
-  // 上一版預設字型 Noto Sans TC 會讓版面跑掉：只清除一次，之後使用者自己填的不再更動
-  var sp = PropertiesService.getScriptProperties();
-  if (!sp.getProperty('fontReset1')) {
-    for (var rf = 2; rf <= cfg.getLastRow(); rf++) {
-      var kf = cfg.getRange(rf, 1).getValue();
-      if ((kf === '出貨單字型' || kf === '貨運單字型') && cfg.getRange(rf, 2).getValue() === 'Noto Sans TC') {
-        cfg.getRange(rf, 2, 1, 2).setValues([['', '空白＝與模板相同（建議）。換字型可能讓字變高、版面跑掉；Google 產 PDF 無法使用微軟正黑體']]);
-      }
-    }
-    sp.setProperty('fontReset1', '1');
-  }
+  var obsolete = ['輸出Excel', 'Excel字型', '輸出PDF', '待確認提醒時間', '出貨單第一聯列', '出貨單第二聯列', '列印欄數', '出貨單PDF參數', '貨運單PDF參數', '出貨單列印設定', '貨運單列印設定', 'PDF字型', '出貨單字型', '貨運單字型'];
   // 舊版預設的貨運單欄數 10 改為 9（A～I）
   for (var rj = 2; rj <= cfg.getLastRow(); rj++) {
     if (cfg.getRange(rj, 1).getValue() === '貨運單列印欄數' && Number(cfg.getRange(rj, 2).getValue()) === 10) cfg.getRange(rj, 2, 1, 2).setValues([[9, 'A～I 欄']]);
@@ -966,7 +927,7 @@ function setupCore_() {
   CONFIG_DEFAULTS.forEach(function (d) { if (existing.indexOf(d[0]) < 0) cfg.appendRow(d); });
   var keys = cfg.getRange(1, 1, cfg.getLastRow(), 1).getValues();
   keys.forEach(function (k, i) {
-    if ([SUPPLEMENT_KEY, '週六出貨', '自動國定假日', '試跑模式', 'AI判讀', '輸出Excel', '輸出PDF', '貨運單粗體', '自動寫入庫存管理', '記錄回收'].indexOf(k[0]) >= 0) cfg.getRange(i + 1, 2).insertCheckboxes();
+    if ([SUPPLEMENT_KEY, '週六出貨', '自動國定假日', '試跑模式', 'AI判讀', '貨運單粗體', '自動寫入庫存管理', '記錄回收'].indexOf(k[0]) >= 0) cfg.getRange(i + 1, 2).insertCheckboxes();
     if (k[0] === '單據編號月份' || String(k[0]).indexOf('時間') >= 0) cfg.getRange(i + 1, 2).setNumberFormat('@');
   });
 
