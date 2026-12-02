@@ -83,7 +83,7 @@ test('麒鎮：直流10+1 記下個月帳 → 附註，不用確認', () => {
 test('倫勝：圖片 + 我要一組這個', () => {
   const r = p('我要一組這個', { hasImage: true });
   assert.strictEqual(r.kind, 'unclear');
-  assert.ok(r.reasons.includes('含圖片，需人工看圖'));
+  assert.ok(r.reasons.includes('含圖片或檔案，請核對'));
 });
 
 test('非訂單：謝謝、催貨、匯款', () => {

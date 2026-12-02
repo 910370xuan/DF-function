@@ -6,7 +6,7 @@
 
 var LINE_SHEET = { LOG: '訊息紀錄', BIND: 'LINE帳號對照', TRIAL: 'LINE試跑', RECYCLE: '回收紀錄' };
 var RECYCLE_HEADERS = ['收到時間', '店家', '型號', '數量', '原文', '來源', '狀態', '備註'];
-var LOG_HEADERS = ['收到時間', '事件ID', '對話ID（個人或群組）', '類型', '內容', '訊息ID', '狀態', '段落ID', '判斷', '發話者ID', '發話者名稱'];
+var LOG_HEADERS = ['收到時間', '事件ID', '對話ID（個人或群組）', '類型', '內容', '訊息ID', '狀態', '段落ID', '判斷', '發話者ID', '發話者名稱', '引用訊息ID'];
 var BIND_HEADERS = ['LINE對話ID（個人或群組）', 'LINE名稱', '店家', '第一次出現', '備註', '系統建議店家', '非經銷（勾選＝不處理）', '最近訊息', '確認店家（勾選後訂單進出貨清單）'];
 var BIND_OK = 9; // 「確認店家」欄（第 I 欄）
 var PARKED = '等待確認店家';
@@ -41,7 +41,7 @@ function storeEvents_(events) {
     if (cache.get('ev:' + id)) return; // LINE 重送的同一事件
     cache.put('ev:' + id, '1', 21600);
     var m = ev.message;
-    var content = m.type === 'text' ? m.text : ({ image: '[圖片]', sticker: '[貼圖]', video: '[影片]', audio: '[語音]', file: '[檔案]', location: '[位置]' }[m.type] || '[' + m.type + ']');
+    var content = m.type === 'text' ? m.text : m.type === 'file' ? '[檔案] ' + (m.fileName || '') : ({ image: '[圖片]', sticker: '[貼圖]', video: '[影片]', audio: '[語音]', file: '[檔案]', location: '[位置]' }[m.type] || '[' + m.type + ']');
     var chat = src.groupId || src.roomId || src.userId;
     var sender = src.userId || '';
     var senderName = '', status = '未處理';
@@ -51,7 +51,8 @@ function storeEvents_(events) {
       staff = staff || splitList_(readConfig_()['本公司人員']);
       if (senderName && staff.some(function (n) { return senderName.indexOf(n) >= 0; })) status = '本公司';
     }
-    log.appendRow([new Date(ev.timestamp), id, chat, m.type, content, m.id, status, '', status === '本公司' ? '本公司人員' : '', sender, senderName]);
+    // 客戶用 LINE「回覆」引用之前的訊息（例如自己傳過的圖片）：記下被引用的訊息 ID
+    log.appendRow([new Date(ev.timestamp), id, chat, m.type, content, m.id, status, '', status === '本公司' ? '本公司人員' : '', sender, senderName, m.quotedMessageId || '']);
     // 帳號對照不在這裡建立：等訊息被判斷為訂單／回收才建，閒聊、一般消費者不會進對照表
   });
 }
@@ -325,6 +326,17 @@ function lineProfileName_(userId) {
   return res.getResponseCode() === 200 ? JSON.parse(res.getContentText()).displayName : '';
 }
 
+/** 從訊息紀錄找出指定 ID 的訊息（類型、內容） */
+function findLoggedMessages_(log, ids) {
+  var out = {};
+  if (!ids.length || log.getLastRow() < 2) return out;
+  log.getRange(2, 1, log.getLastRow() - 1, LOG_HEADERS.length).getValues().forEach(function (r) {
+    var id = String(r[LOG_COL['訊息ID']]);
+    if (ids.indexOf(id) >= 0) out[id] = { type: r[LOG_COL['類型']], text: String(r[LOG_COL['內容']]) };
+  });
+  return out;
+}
+
 function lineContent_(messageId) {
   var token = PropertiesService.getScriptProperties().getProperty('LINE_TOKEN');
   if (!token) return null;
@@ -359,7 +371,7 @@ function processLine_(force) {
       row: i + 2, ts: new Date(r[LOG_COL['收到時間']]).getTime(),
       // 合併訊息的單位：個人；群組裡依發話者分開；業務代訂帳號每則訊息各自處理（每則可能是不同店家）
       userId: agents[chat] ? chat + '|m' + (i + 2) : isGroup && sender ? chat + '|' + sender : chat,
-      chat: chat, type: r[LOG_COL['類型']], text: String(r[LOG_COL['內容']]), messageId: r[LOG_COL['訊息ID']]
+      chat: chat, type: r[LOG_COL['類型']], text: String(r[LOG_COL['內容']]), messageId: r[LOG_COL['訊息ID']], quoted: String(r[LOG_COL['引用訊息ID']] || '')
     });
   });
   if (!msgs.length) { notifyUnbound_(); return '沒有待處理的訊息'; }
@@ -389,8 +401,29 @@ function handleSegment_(seg, ctx, log) {
   var images = seg.msgs.filter(function (m) { return m.type === 'image'; });
   var recvDate = fmtDate_(new Date(first.ts));
   var recvHm = Utilities.formatDate(new Date(first.ts), TZ, 'HH:mm');
+  var extraReasons = [];
+  // PDF 交給 AI 讀；其他檔案、影片、語音系統讀不到，請人工查看
+  seg.msgs.forEach(function (m) {
+    if (m.type === 'file' && /\.pdf\s*$/i.test(m.text)) images.push({ messageId: m.messageId, kind: 'pdf' });
+    else if (m.type === 'file') extraReasons.push('客戶傳了檔案「' + m.text.replace(/^\[檔案\]\s*/, '') + '」，系統讀不到內容，請人工查看');
+    else if (m.type === 'video' || m.type === 'audio') extraReasons.push('客戶傳了' + (m.type === 'video' ? '影片' : '語音') + '，系統讀不到內容，請人工查看');
+  });
+  // 用 LINE「回覆」引用之前的訊息：引用的是客戶自己傳過的圖片／PDF → 一起判讀；文字 → 附上提醒；找不到 → 請人工確認
+  var quotedIds = unique_(seg.msgs.map(function (m) { return m.quoted; }).filter(String));
+  if (quotedIds.length) {
+    var q = findLoggedMessages_(log, quotedIds);
+    quotedIds.forEach(function (qid) {
+      var hit = q[qid];
+      if (!hit) extraReasons.push('客戶引用了一則系統看不到的訊息（可能是客服傳的圖片或很久以前的訊息），請到 LINE 查看');
+      else if (hit.type === 'image') images.push({ messageId: qid, quoted: true });
+      else if (hit.type === 'file' && /\.pdf\s*$/i.test(hit.text)) images.push({ messageId: qid, kind: 'pdf', quoted: true });
+      else extraReasons.push('客戶引用了之前的訊息：「' + String(hit.text).slice(0, 40) + '」，請確認是否與這筆訂單有關');
+    });
+  }
 
-  var res = Parser.parse(text, { aliases: ctx.aliases, hasImage: images.length > 0, today: recvDate, invoiceCombo: cfg['開發票價格組合'] });
+  var res = Parser.parse(text, { aliases: ctx.aliases, hasImage: images.length > 0 || extraReasons.length > 0, today: recvDate, invoiceCombo: cfg['開發票價格組合'] });
+  extraReasons.forEach(function (x) { res.reasons.push(x); });
+  if (extraReasons.length && res.kind !== 'recycle') res.kind = 'unclear';
   var mark = function (kindText) {
     seg.msgs.forEach(function (m) {
       log.getRange(m.row, LOG_COL['狀態'] + 1, 1, 3).setValues([['已處理', segId, kindText]]);
@@ -803,7 +836,9 @@ function askClaude_(text, images, ctx, store, imageBlobs) {
   });
   images.slice(0, 3).forEach(function (img) {
     var blob = lineContent_(img.messageId);
-    if (blob) content.push({ type: 'image', source: { type: 'base64', media_type: blob.getContentType(), data: Utilities.base64Encode(blob.getBytes()) } });
+    if (!blob) return; // LINE 只保存一段時間，太舊的圖片下載不到
+    if (img.kind === 'pdf') content.push({ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: Utilities.base64Encode(blob.getBytes()) } });
+    else content.push({ type: 'image', source: { type: 'base64', media_type: blob.getContentType(), data: Utilities.base64Encode(blob.getBytes()) } });
   });
   // 只附這家店最近 3 筆訂單當參考（幾十個 token），不送整份歷史
   var recent = '';

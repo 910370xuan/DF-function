@@ -198,7 +198,7 @@ var Parser = (function () {
     // 改單類型：交給呼叫端比對同一客戶未出貨的訂單
     var modification = MOD_CANCEL.test(raw) && !merged.length ? 'cancel' : MOD_REPLACE.test(raw) ? 'replace' : MOD_ADD.test(raw) ? 'add' : '';
     if (noTool) notes.push('不需工具');
-    if (opts.hasImage) reasons.push('含圖片，需人工看圖');
+    if (opts.hasImage) reasons.push('含圖片或檔案，請核對');
     if (/方案/.test(raw)) reasons.push('指定促銷方案，請確認品項與價格');
     // 回收：不是訂單，另外記錄（之後回收折抵用）；同時有訂貨字眼才當訂單並提醒
     var recycle = /回收/.test(raw);
