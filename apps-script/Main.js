@@ -78,6 +78,7 @@ var CONFIG_DEFAULTS = [
 function onOpen() {
   var ui = SpreadsheetApp.getUi();
   ui.createMenu('華暉出貨')
+    .addItem('🧰 開啟工作台（確認訂單、店家、補單都在這裡）', 'menuWorkbench')
     .addItem('📖 使用說明', 'menuHelp')
     .addSeparator()
     .addItem('🖨 補印今天的出貨單（10:00 後新增的訂單）', 'menuSupplement')
@@ -103,6 +104,8 @@ function onOpen() {
 /** 給第一次使用的同事看的說明 */
 function menuHelp() {
   var html = '<div style="font-family:Arial,\'Noto Sans TC\',sans-serif;font-size:14px;line-height:1.7">' +
+    '<p style="background:#e3ebf8;padding:8px 10px;border-radius:6px">💡 最簡單的方式：選單「華暉出貨 → <b>🧰 開啟工作台</b>」，' +
+    '待確認的訂單、店家、新客戶、補單都在裡面，用按鈕處理即可。下面是直接在表格操作的方式，兩種都可以。</p>' +
     '<h3 style="margin:0 0 8px">每天只要做這些</h3>' +
     '<ol>' +
     '<li><b>照常回 LINE。</b>系統每 5 分鐘自動把訂單整理進「出貨清單」。</li>' +

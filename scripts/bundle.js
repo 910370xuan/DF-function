@@ -13,7 +13,9 @@ const out = [
   read('Line.js'),
   read('Customers.js'),
   read('Recycle.js'),
-  read('Ui.js')
+  read('Ui.js'),
+  read('Workbench.js'),
+  '/** 工作台畫面（由 apps-script/Workbench.html 嵌入） */\nvar WB_HTML = ' + JSON.stringify(read('Workbench.html')) + ';'
 ].join('\n\n');
 fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
 fs.writeFileSync(path.join(root, 'dist', '華暉出貨_一次貼上.gs'), out);

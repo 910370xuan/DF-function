@@ -12,7 +12,7 @@ var NEW_HEADERS = ['LINE對話ID', 'LINE名稱', '店名', '聯絡人', '送貨�
 var NC = {}; NEW_HEADERS.forEach(function (h, i) { NC[h] = i; });
 
 /** 建立或補齊草稿（同一個 LINE 對話只有一份） */
-function draftNewCustomer_(chatId, text, res, items) {
+function draftNewCustomer_(chatId, text, res, items, quiet) {
   var sh = ensureSheet_(NEW_SHEET, NEW_HEADERS);
   var info = Parser.extractContact(text);
   var cfg = readConfig_();
@@ -48,6 +48,7 @@ function draftNewCustomer_(chatId, text, res, items) {
   row[NC['狀態']] = '待補資料';
   sh.appendRow(row);
   formatNewCustomerSheet_(sh);
+  if (quiet) return;
   notify_('【出貨】新客戶待建檔：' + (info.storeName || lineName || '未知店名'),
     '<p>有一個 LINE 對話找不到對應的店家，系統已在「' + NEW_SHEET + '」建立草稿：</p><ul>' +
     '<li>店名：' + esc_(info.storeName || '（未抓到，請補）') + '</li><li>地址：' + esc_(info.address || '（未抓到，請補）') + '</li>' +

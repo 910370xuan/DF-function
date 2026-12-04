@@ -1,6 +1,6 @@
 /* 華暉出貨自動化：請整份貼進 Apps Script 的 Code.gs（取代原本內容）。由 scripts/bundle.js 產生，請勿手改。 */
 
-var APP_VERSION = '2026-12-02 06:42';
+var APP_VERSION = '2026-12-04 08:09';
 
 /**
  * 純邏輯（不呼叫任何 Google 服務），Apps Script 與 Node 測試共用。
@@ -995,6 +995,7 @@ var CONFIG_DEFAULTS = [
 function onOpen() {
   var ui = SpreadsheetApp.getUi();
   ui.createMenu('華暉出貨')
+    .addItem('🧰 開啟工作台（確認訂單、店家、補單都在這裡）', 'menuWorkbench')
     .addItem('📖 使用說明', 'menuHelp')
     .addSeparator()
     .addItem('🖨 補印今天的出貨單（10:00 後新增的訂單）', 'menuSupplement')
@@ -1020,6 +1021,8 @@ function onOpen() {
 /** 給第一次使用的同事看的說明 */
 function menuHelp() {
   var html = '<div style="font-family:Arial,\'Noto Sans TC\',sans-serif;font-size:14px;line-height:1.7">' +
+    '<p style="background:#e3ebf8;padding:8px 10px;border-radius:6px">💡 最簡單的方式：選單「華暉出貨 → <b>🧰 開啟工作台</b>」，' +
+    '待確認的訂單、店家、新客戶、補單都在裡面，用按鈕處理即可。下面是直接在表格操作的方式，兩種都可以。</p>' +
     '<h3 style="margin:0 0 8px">每天只要做這些</h3>' +
     '<ol>' +
     '<li><b>照常回 LINE。</b>系統每 5 分鐘自動把訂單整理進「出貨清單」。</li>' +
@@ -3002,7 +3005,7 @@ var NEW_HEADERS = ['LINE對話ID', 'LINE名稱', '店名', '聯絡人', '送貨�
 var NC = {}; NEW_HEADERS.forEach(function (h, i) { NC[h] = i; });
 
 /** 建立或補齊草稿（同一個 LINE 對話只有一份） */
-function draftNewCustomer_(chatId, text, res, items) {
+function draftNewCustomer_(chatId, text, res, items, quiet) {
   var sh = ensureSheet_(NEW_SHEET, NEW_HEADERS);
   var info = Parser.extractContact(text);
   var cfg = readConfig_();
@@ -3038,6 +3041,7 @@ function draftNewCustomer_(chatId, text, res, items) {
   row[NC['狀態']] = '待補資料';
   sh.appendRow(row);
   formatNewCustomerSheet_(sh);
+  if (quiet) return;
   notify_('【出貨】新客戶待建檔：' + (info.storeName || lineName || '未知店名'),
     '<p>有一個 LINE 對話找不到對應的店家，系統已在「' + NEW_SHEET + '」建立草稿：</p><ul>' +
     '<li>店名：' + esc_(info.storeName || '（未抓到，請補）') + '</li><li>地址：' + esc_(info.address || '（未抓到，請補）') + '</li>' +
@@ -3558,3 +3562,419 @@ function columnLetter_(n) {
   while (n > 0) { var m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); }
   return s;
 }
+
+
+/**
+ * 工作台：把「待確認訂單、待確認店家、新客戶、補單、今日概況」集中在一個視窗，用按鈕處理。
+ * 畫面在 Workbench.html（打包時嵌入成 WB_HTML）；這裡是畫面呼叫的伺服器函式。
+ * 原本在表格勾選的方式照樣可用，工作台只是另一個入口，兩邊寫的是同一份資料。
+ * 訂單一律用「訂單ID」找列（不用列號），寫入前再確認狀態，避免兩個人同時處理。
+ */
+
+var WB_PENDING = ['待確認'];
+
+function menuWorkbench() {
+  var html = HtmlService.createHtmlOutput(typeof WB_HTML === 'string' ? WB_HTML : '請用打包後的程式（dist）')
+    .setWidth(1180).setHeight(760);
+  SpreadsheetApp.getUi().showModelessDialog(html, '華暉出貨：工作台');
+}
+
+/* ───────────── 讀取 ───────────── */
+
+function wbData() {
+  var cfg = readConfig_();
+  var today = fmtDate_(new Date());
+  var names = wbBindNames_();
+  var orders = wbOrders_(names);
+  var binds = wbBindings_();
+  var custs = wbCustomers_();
+  var sup = wbSupplementList_(today);
+  return {
+    today: today,
+    now: Utilities.formatDate(new Date(), TZ, 'HH:mm'),
+    trial: truthy_(cfg['試跑模式']),
+    mainDone: PropertiesService.getScriptProperties().getProperty('mainDone') === today,
+    stores: readVendorNames_(),
+    products: readProducts_(),
+    combos: readCombos_(),
+    pays: wbPays_(),
+    orders: orders,
+    bindings: binds,
+    customers: custs,
+    supplement: sup,
+    overview: wbOverview_(today)
+  };
+}
+
+function wbDateStr_(d) {
+  if (isDate_(d)) return fmtDate_(d);
+  return Core.normalizeDate(d) || '';
+}
+
+function wbBindNames_() {
+  var sh = SpreadsheetApp.getActive().getSheetByName(LINE_SHEET.BIND);
+  var map = {};
+  if (!sh || sh.getLastRow() < 2) return map;
+  sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues().forEach(function (r) { if (r[0]) map[r[0]] = String(r[1]); });
+  return map;
+}
+
+/** 待確認訂單：同一段 LINE 訊息的多個品項合成一張卡 */
+function wbOrders_(names) {
+  var ss = SpreadsheetApp.getActive();
+  var cards = [], byKey = {};
+  [SHEET.ORDERS, LINE_SHEET.TRIAL].forEach(function (name) {
+    var sh = ss.getSheetByName(name);
+    if (!sh || sh.getLastRow() < 2) return;
+    sh.getRange(2, 1, sh.getLastRow() - 1, ORDER_HEADERS.length).getValues().forEach(function (r) {
+      if (WB_PENDING.indexOf(String(r[COL['狀態']]).trim()) < 0 || !r[COL['訂單ID']]) return;
+      var src = String(r[COL['來源']] || '');
+      var key = name + '|' + (src.indexOf('LINE|') === 0 ? src : r[COL['訂單ID']]);
+      var card = byKey[key];
+      if (!card) {
+        var chat = src.indexOf('LINE|') === 0 ? src.split('|')[1] : '';
+        var recv = r[COL['收單時間']];
+        card = byKey[key] = {
+          key: key, sheet: name, trialSheet: name === LINE_SHEET.TRIAL,
+          store: String(r[COL['店家']] || '').trim(),
+          ship: wbDateStr_(r[COL['出貨日']]),
+          recv: isDate_(recv) ? Utilities.formatDate(recv, TZ, 'MM/dd HH:mm') : String(recv || ''),
+          recvTs: isDate_(recv) ? recv.getTime() : 0,
+          lineName: chat ? (names[chat] || '') : '',
+          note: String(r[COL['附註']] || ''),
+          sys: String(r[COL['系統訊息']] || ''),
+          items: []
+        };
+        cards.push(card);
+      }
+      card.items.push({ id: String(r[COL['訂單ID']]), product: String(r[COL['型號']] || '').trim(), qty: r[COL['數量']] === '' ? '' : Number(r[COL['數量']]) || '', pin8: r[COL['8pin數']] === '' ? '' : Number(r[COL['8pin數']]) || '' });
+    });
+  });
+  cards.sort(function (a, b) { return a.recvTs - b.recvTs; });
+  return cards;
+}
+
+/** 還沒確認店家的 LINE 帳號（排除已勾非經銷） */
+function wbBindings_() {
+  var ss = SpreadsheetApp.getActive();
+  var sh = ss.getSheetByName(LINE_SHEET.BIND);
+  if (!sh || sh.getLastRow() < 2) return [];
+  var rows = sh.getRange(2, 1, sh.getLastRow() - 1, BIND_OK).getValues();
+  var parked = {};
+  var log = ss.getSheetByName(LINE_SHEET.LOG);
+  if (log && log.getLastRow() > 1) {
+    log.getRange(2, 1, log.getLastRow() - 1, LOG_COL['狀態'] + 1).getValues().forEach(function (r) {
+      if (r[LOG_COL['狀態']] !== PARKED) return;
+      var c = r[LOG_COL['對話ID（個人或群組）']];
+      parked[c] = parked[c] || [];
+      if (r[LOG_COL['類型']] === 'text') parked[c].push(String(r[LOG_COL['內容']]).slice(0, 120));
+      else parked[c].push('（' + r[LOG_COL['類型']] + '）');
+    });
+  }
+  var out = [];
+  rows.forEach(function (r, i) {
+    if (!r[0] || r[BIND_OK - 1] === true || r[6] === true) return;
+    out.push({
+      row: i + 2, chatId: String(r[0]), name: String(r[1] || ''), store: String(r[2] || '').trim(),
+      note: String(r[4] || ''), suggest: String(r[5] || ''), last: String(r[7] || ''),
+      parked: (parked[r[0]] || []).slice(-5), parkedCount: (parked[r[0]] || []).length
+    });
+  });
+  // 有訊息在等的排前面
+  out.sort(function (a, b) { return b.parkedCount - a.parkedCount; });
+  return out;
+}
+
+var WB_CUST_FIELDS = ['店名', '聯絡人', '送貨地址', '電話', '統編', '店家區域', '價格組合', '收款條件', '發票樣式'];
+
+function wbCustomers_() {
+  var sh = SpreadsheetApp.getActive().getSheetByName(NEW_SHEET);
+  if (!sh || sh.getLastRow() < 2) return [];
+  var out = [];
+  sh.getRange(2, 1, sh.getLastRow() - 1, NEW_HEADERS.length).getValues().forEach(function (r, i) {
+    var st = String(r[NC['狀態']] || '');
+    if (!r[NC['LINE對話ID']] || /^(已建檔|非經銷|已綁定)/.test(st)) return;
+    var f = {};
+    WB_CUST_FIELDS.forEach(function (k) { f[k] = String(r[NC[k]] || ''); });
+    out.push({ row: i + 2, chatId: String(r[NC['LINE對話ID']]), name: String(r[NC['LINE名稱']] || ''), first: String(r[NC['第一則訊息']] || ''), status: st, fields: f });
+  });
+  return out;
+}
+
+function wbPays_() {
+  var sh = SpreadsheetApp.getActive().getSheetByName(SHEET.VENDORS);
+  if (!sh || sh.getLastRow() < 2) return [];
+  return unique_(sh.getRange(2, 16, sh.getLastRow() - 1, 1).getValues().map(function (x) { return String(x[0]).trim(); })).filter(String);
+}
+
+/** 今天要出、還沒產單的訂單（主批次後就是「補單」） */
+function wbSupplementList_(today) {
+  var cfg = readConfig_();
+  var built = Core.buildGroups(readOrders_().rows, {
+    today: today, vendors: readVendorNames_(), products: readProducts_(), eligible: splitList_(cfg['10+1適用型號'])
+  });
+  return {
+    groups: built.groups.map(function (g) {
+      return { store: g.store, lines: g.lines.map(function (l) { return l.product + ' × ' + l.qty + (l.note ? '（' + l.note + '）' : ''); }) };
+    }),
+    errors: built.errors.map(function (e) { return e.message; })
+  };
+}
+
+function wbOverview_(today) {
+  var ss = SpreadsheetApp.getActive();
+  var batches = [];
+  var bh = ss.getSheetByName(SHEET.BATCHES);
+  if (bh && bh.getLastRow() > 1) {
+    bh.getRange(2, 1, bh.getLastRow() - 1, 7).getValues().forEach(function (r) {
+      if (!isDate_(r[1]) || fmtDate_(r[1]) !== today) return;
+      batches.push({ id: String(r[0]), time: Utilities.formatDate(r[1], TZ, 'HH:mm'), type: String(r[2]), stores: r[3], nos: String(r[4]), inv: String(r[5]), lbl: String(r[6]) });
+    });
+  }
+  var counts = { ready: 0, done: 0 };
+  var osh = ss.getSheetByName(SHEET.ORDERS);
+  if (osh && osh.getLastRow() > 1) {
+    osh.getRange(2, 1, osh.getLastRow() - 1, ORDER_HEADERS.length).getValues().forEach(function (r) {
+      var ds = wbDateStr_(r[COL['出貨日']]);
+      if (ds !== today) return;
+      if (r[COL['狀態']] === '待出貨') counts.ready++;
+      if (r[COL['狀態']] === '已產單' || r[COL['狀態']] === '已出貨') counts.done++;
+    });
+  }
+  return { batches: batches, counts: counts };
+}
+
+/* ───────────── 訂單 ───────────── */
+
+function wbLock_() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) throw new Error('系統正在處理其他工作（例如產單），請稍後再按一次');
+  return lock;
+}
+
+function wbFindRows_(sh, ids) {
+  var n = sh.getLastRow() - 1;
+  var map = {};
+  if (n < 1) return map;
+  sh.getRange(2, 1, n, ORDER_HEADERS.length).getValues().forEach(function (r, i) {
+    var id = String(r[COL['訂單ID']]);
+    if (ids.indexOf(id) >= 0) map[id] = { row: i + 2, status: String(r[COL['狀態']]).trim(), sys: String(r[COL['系統訊息']] || '') };
+  });
+  return map;
+}
+
+function wbOrderSheet_(name) {
+  if (name !== SHEET.ORDERS && name !== LINE_SHEET.TRIAL) throw new Error('工作表名稱不正確');
+  return mustSheet_(name);
+}
+
+/**
+ * 確認訂單：p = { sheet, store, ship:'yyyy-MM-dd', items:[{id, product, qty, pin8}], removed:[id] }
+ * 品項改成「待出貨」；被移除的品項改成「取消」
+ */
+function wbConfirmOrder(p) {
+  var stores = readVendorNames_(), products = readProducts_();
+  var missing = [];
+  if (!p.store) missing.push('店家');
+  if (!p.ship) missing.push('出貨日');
+  if (!p.items || !p.items.length) missing.push('品項');
+  (p.items || []).forEach(function (it) {
+    if (!it.product) missing.push('型號');
+    if (!(Number(it.qty) > 0)) missing.push('數量');
+  });
+  if (missing.length) throw new Error('還缺：' + unique_(missing).join('、'));
+  if (stores.indexOf(p.store) < 0) throw new Error('廠商清冊找不到「' + p.store + '」，請從清單選擇');
+  p.items.forEach(function (it) { if (products.indexOf(it.product) < 0) throw new Error('型號「' + it.product + '」不在出貨單的型號清單'); });
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(p.ship)) throw new Error('出貨日格式不正確');
+
+  var sh = wbOrderSheet_(p.sheet);
+  var removed = p.removed || [];
+  var lock = wbLock_();
+  try {
+    var ids = p.items.map(function (it) { return it.id; }).concat(removed);
+    var found = wbFindRows_(sh, ids);
+    ids.forEach(function (id) {
+      if (!found[id]) throw new Error('找不到這筆訂單（可能已被刪除），請按「重新整理」');
+      if (WB_PENDING.indexOf(found[id].status) < 0) throw new Error('這筆訂單已被改成「' + found[id].status + '」，請按「重新整理」');
+    });
+    var stamp = Utilities.formatDate(new Date(), TZ, 'MM/dd HH:mm');
+    var ship = p.ship.replace(/-/g, '/');
+    p.items.forEach(function (it) {
+      var row = found[it.id].row;
+      sh.getRange(row, COL['出貨日'] + 1, 1, 5).setValues([[ship, p.store, it.product, Number(it.qty), Number(it.pin8) > 0 ? Number(it.pin8) : '']]);
+      sh.getRange(row, COL['狀態'] + 1).setValue('待出貨');
+      sh.getRange(row, COL['系統訊息'] + 1).setValue('✔ 工作台確認 ' + stamp + '\n' + found[it.id].sys);
+    });
+    removed.forEach(function (id) {
+      sh.getRange(found[id].row, COL['狀態'] + 1).setValue('取消');
+      sh.getRange(found[id].row, COL['系統訊息'] + 1).setValue('（工作台移除此品項 ' + stamp + '）\n' + found[id].sys);
+    });
+  } finally {
+    lock.releaseLock();
+  }
+  return '已確認：' + p.store + '，' + p.items.length + ' 個品項改為待出貨（' + ship + '）';
+}
+
+/** 不是訂單／取消／暫緩：p = { sheet, ids:[], action:'not_order'|'cancel'|'hold' } */
+function wbSetOrderStatus(p) {
+  var act = { not_order: ['取消', '不是訂單'], cancel: ['取消', '取消訂單'], hold: ['暫緩', '暫緩'] }[p.action];
+  if (!act) throw new Error('不支援的動作');
+  var sh = wbOrderSheet_(p.sheet);
+  var lock = wbLock_();
+  try {
+    var found = wbFindRows_(sh, p.ids);
+    p.ids.forEach(function (id) {
+      if (!found[id]) throw new Error('找不到這筆訂單，請按「重新整理」');
+      if (WB_PENDING.indexOf(found[id].status) < 0) throw new Error('這筆訂單已被改成「' + found[id].status + '」，請按「重新整理」');
+    });
+    var stamp = Utilities.formatDate(new Date(), TZ, 'MM/dd HH:mm');
+    p.ids.forEach(function (id) {
+      sh.getRange(found[id].row, COL['狀態'] + 1).setValue(act[0]);
+      sh.getRange(found[id].row, COL['系統訊息'] + 1).setValue('（工作台：' + act[1] + ' ' + stamp + '）\n' + found[id].sys);
+    });
+  } finally {
+    lock.releaseLock();
+  }
+  return '已標記為「' + act[1] + '」';
+}
+
+/** 狀態改回待確認（給「復原」按鈕用） */
+function wbUndoOrder(p) {
+  var sh = wbOrderSheet_(p.sheet);
+  var lock = wbLock_();
+  try {
+    var found = wbFindRows_(sh, p.ids);
+    p.ids.forEach(function (id) {
+      if (!found[id]) return;
+      if (['待出貨', '取消', '暫緩'].indexOf(found[id].status) < 0) throw new Error('這筆已經是「' + found[id].status + '」，無法復原');
+      sh.getRange(found[id].row, COL['狀態'] + 1).setValue('待確認');
+      sh.getRange(found[id].row, COL['系統訊息'] + 1).setValue(found[id].sys.replace(/^(✔ 工作台確認|（工作台)[^\n]*\n/, ''));
+    });
+  } finally {
+    lock.releaseLock();
+  }
+  return '已復原為待確認';
+}
+
+/** 在試算表中選取這筆訂單 */
+function wbGoto(p) {
+  var ss = SpreadsheetApp.getActive();
+  if (p.kind === 'order') {
+    var sh = wbOrderSheet_(p.sheet);
+    var found = wbFindRows_(sh, [p.id]);
+    if (!found[p.id]) throw new Error('找不到這筆訂單');
+    ss.setActiveSheet(sh);
+    sh.setActiveRange(sh.getRange(found[p.id].row, 1, 1, ORDER_HEADERS.length));
+  } else {
+    var name = p.kind === 'binding' ? LINE_SHEET.BIND : NEW_SHEET;
+    var s2 = mustSheet_(name);
+    ss.setActiveSheet(s2);
+    s2.setActiveRange(s2.getRange(p.row, 1, 1, s2.getLastColumn()));
+  }
+  return '';
+}
+
+/* ───────────── 店家對照 ───────────── */
+
+function wbBindRow_(row, chatId) {
+  var sh = mustSheet_(LINE_SHEET.BIND);
+  if (row >= 2 && row <= sh.getLastRow() && String(sh.getRange(row, 1).getValue()) === chatId) return { sh: sh, row: row };
+  // 列號變了（有人插入或刪除列）：用對話ID找第一個還沒確認的列
+  var vals = sh.getRange(2, 1, Math.max(sh.getLastRow() - 1, 1), BIND_OK).getValues();
+  for (var i = 0; i < vals.length; i++) {
+    if (String(vals[i][0]) === chatId && vals[i][BIND_OK - 1] !== true) return { sh: sh, row: i + 2 };
+  }
+  throw new Error('找不到這個 LINE 帳號（可能已處理），請按「重新整理」');
+}
+
+/** 確認店家：p = { row, chatId, store } → 等待中的訊息立刻整理進出貨清單（試跑模式進 LINE試跑） */
+function wbConfirmBinding(p) {
+  if (readVendorNames_().indexOf(p.store) < 0) throw new Error('廠商清冊找不到「' + (p.store || '') + '」，請從清單選擇；新店家請按「新客戶建檔」');
+  var b = wbBindRow_(p.row, p.chatId);
+  if (b.sh.getRange(b.row, BIND_OK).getValue() === true) throw new Error('這個帳號已經確認過了，請按「重新整理」');
+  b.sh.getRange(b.row, 3).setValue(p.store);
+  b.sh.getRange(b.row, BIND_OK).setValue(true);
+  confirmBinding_(b.sh, b.row);
+  return '已確認「' + p.store + '」，這個帳號等待中的訊息已整理成訂單';
+}
+
+/** 不是經銷：之後這個帳號的訊息都不處理 */
+function wbNonDealer(p) {
+  var b = wbBindRow_(p.row, p.chatId);
+  b.sh.getRange(b.row, 7).setValue(true);
+  b.sh.getRange(b.row, 5).setValue('工作台標記非經銷 ' + Utilities.formatDate(new Date(), TZ, 'MM/dd HH:mm'));
+  closeDraftAsNonDealer_(p.chatId);
+  return '已標記為非經銷，之後不再處理這個帳號的訊息';
+}
+
+/** 從店家對照開新客戶草稿（已有草稿就沿用） */
+function wbStartCustomer(p) {
+  var b = wbBindRow_(p.row, p.chatId);
+  var r = b.sh.getRange(b.row, 1, 1, 8).getValues()[0];
+  draftNewCustomer_(p.chatId, String(r[7] || ''), {}, [], true);
+  return '已建立新客戶草稿，請到「新客戶」分頁補齊資料';
+}
+
+/* ───────────── 新客戶 ───────────── */
+
+function wbCustRow_(row, chatId) {
+  var sh = mustSheet_(NEW_SHEET);
+  if (row >= 2 && row <= sh.getLastRow() && String(sh.getRange(row, NC['LINE對話ID'] + 1).getValue()) === chatId) return { sh: sh, row: row };
+  var vals = sh.getRange(2, 1, Math.max(sh.getLastRow() - 1, 1), NEW_HEADERS.length).getValues();
+  for (var i = 0; i < vals.length; i++) {
+    if (String(vals[i][NC['LINE對話ID']]) === chatId && !/^(已建檔|非經銷|已綁定)/.test(String(vals[i][NC['狀態']]))) return { sh: sh, row: i + 2 };
+  }
+  throw new Error('找不到這份草稿（可能已處理），請按「重新整理」');
+}
+
+function wbSaveCustomer_(p) {
+  var c = wbCustRow_(p.row, p.chatId);
+  var cur = c.sh.getRange(c.row, 1, 1, NEW_HEADERS.length).getValues()[0];
+  WB_CUST_FIELDS.forEach(function (k) {
+    if (p.fields && Object.prototype.hasOwnProperty.call(p.fields, k)) cur[NC[k]] = String(p.fields[k] || '').trim();
+  });
+  // 只寫回可編輯的欄位（店名～發票樣式是連續的 C:K）
+  c.sh.getRange(c.row, NC['店名'] + 1, 1, NC['發票樣式'] - NC['店名'] + 1).setValues([cur.slice(NC['店名'], NC['發票樣式'] + 1)]);
+  return c;
+}
+
+function wbSaveCustomer(p) {
+  wbSaveCustomer_(p);
+  return '已儲存';
+}
+
+/** 建檔：寫入主檔廠商清冊最後一列之後（只新增一列）並綁定 LINE */
+function wbCreateCustomer(p) {
+  var c = wbSaveCustomer_(p);
+  var msg = confirmNewCustomer_(c.sh, c.row);
+  c.sh.getRange(c.row, NC['狀態'] + 1).setValue(msg);
+  return msg;
+}
+
+function wbCustomerNonDealer(p) {
+  var c = wbCustRow_(p.row, p.chatId);
+  c.sh.getRange(c.row, NC['狀態'] + 1).setValue('非經銷，不需建檔');
+  var bind = SpreadsheetApp.getActive().getSheetByName(LINE_SHEET.BIND);
+  if (bind && bind.getLastRow() > 1) {
+    bind.getRange(2, 1, bind.getLastRow() - 1, 3).getValues().forEach(function (r, i) {
+      if (String(r[0]) === p.chatId && !String(r[2]).trim()) bind.getRange(i + 2, 7).setValue(true);
+    });
+  }
+  return '已標記為非經銷';
+}
+
+/* ───────────── 其他 ───────────── */
+
+function wbSupplement() {
+  var res = runBatch_('補單', { manual: true });
+  if (res && res.ok === false) throw new Error(res.message);
+  return res && res.message ? res.message : '完成';
+}
+
+function wbProcessLine() {
+  return processLine_(true);
+}
+
+
+/** 工作台畫面（由 apps-script/Workbench.html 嵌入） */
+var WB_HTML = "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><base target=\"_top\">\n<style>\n:root{--bg:#f4f6f9;--card:#fff;--ink:#1d2430;--mute:#6b7380;--line:#dde2ea;--blue:#1f4e9c;--blue2:#e3ebf8;--green:#2f7d4f;--green2:#e4f3ea;--red:#b3362b;--red2:#fbe9e7;--amber:#a3620a;--amber2:#fdf1dc}\n*{box-sizing:border-box}\nbody{margin:0;font-family:Arial,\"Noto Sans TC\",\"Microsoft JhengHei\",sans-serif;font-size:14px;color:var(--ink);background:var(--bg)}\n.app{display:flex;height:100vh}\nnav{width:190px;flex:none;background:#fff;border-right:1px solid var(--line);display:flex;flex-direction:column;padding:12px 8px}\nnav button.tab{display:flex;justify-content:space-between;align-items:center;width:100%;border:0;background:none;padding:11px 12px;margin:2px 0;border-radius:8px;font-size:15px;color:var(--ink);cursor:pointer;text-align:left}\nnav button.tab:hover{background:var(--bg)}\nnav button.tab.on{background:var(--blue2);color:var(--blue);font-weight:bold}\n.badge{min-width:24px;padding:1px 8px;border-radius:12px;background:#e8ebf0;color:var(--mute);font-size:13px;text-align:center}\n.badge.hot{background:var(--red);color:#fff}\nnav .foot{margin-top:auto;font-size:12px;color:var(--mute);padding:8px}\nmain{flex:1;overflow:auto;padding:16px 20px 60px}\n.top{display:flex;align-items:center;gap:10px;margin-bottom:12px}\n.top h2{margin:0;font-size:19px}\n.top .sp{flex:1}\n.pill{padding:2px 10px;border-radius:12px;font-size:12px;background:var(--amber2);color:var(--amber);font-weight:bold}\n.hint{color:var(--mute);margin:0 0 12px}\n.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:12px;transition:opacity .2s}\n.card.busy{opacity:.45;pointer-events:none}\n.card .err{background:var(--red2);color:var(--red);padding:8px 10px;border-radius:6px;margin-bottom:10px}\n.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}\n.who{font-size:16px;font-weight:bold}\n.meta{color:var(--mute);font-size:13px}\n.why{background:var(--amber2);color:#6d4206;border-radius:6px;padding:7px 10px;margin:10px 0 6px;white-space:pre-wrap}\n.orig{background:#f6f7f9;border-left:3px solid #c5ccd6;padding:7px 10px;margin:6px 0 10px;white-space:pre-wrap;color:#3b4350}\nlabel.f{display:flex;flex-direction:column;font-size:12px;color:var(--mute);gap:3px}\ninput,select{font:inherit;padding:6px 8px;border:1px solid #c5ccd6;border-radius:6px;background:#fff;color:var(--ink)}\ninput:focus,select:focus{outline:2px solid var(--blue2);border-color:var(--blue)}\ninput.bad,select.bad{border-color:var(--red);background:var(--red2)}\ntable.items{border-collapse:collapse;margin:4px 0 10px}\ntable.items th{font-weight:normal;font-size:12px;color:var(--mute);text-align:left;padding:2px 6px}\ntable.items td{padding:3px 6px}\n.acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}\n.btn{text-decoration:none;font:inherit;border:1px solid var(--line);background:#fff;color:var(--ink);padding:8px 14px;border-radius:7px;cursor:pointer}\n.btn:hover{background:var(--bg)}\n.btn.ok{background:var(--green);border-color:var(--green);color:#fff;font-weight:bold}\n.btn.ok:hover{filter:brightness(1.08)}\n.btn.pri{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:bold}\n.btn.warn{color:var(--red);border-color:#e7b9b3}\n.btn.sm{padding:3px 8px;font-size:13px}\n.btn.link{border:0;background:none;color:var(--blue);padding:8px 6px}\n.empty{text-align:center;color:var(--mute);padding:60px 0;font-size:15px}\n.empty b{display:block;font-size:34px;margin-bottom:8px}\n.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}\n.grid label.f input,.grid label.f select{width:100%}\n.req{color:var(--red)}\n.stat{display:flex;gap:12px;margin-bottom:14px}\n.stat div{flex:1;background:#fff;border:1px solid var(--line);border-radius:10px;padding:12px 14px}\n.stat b{display:block;font-size:26px}\n.list{margin:4px 0 0;padding-left:20px}\n#toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#1d2430;color:#fff;padding:10px 16px;border-radius:8px;display:none;align-items:center;gap:14px;max-width:80%;z-index:9}\n#toast.err{background:var(--red)}\n#toast button{background:none;border:1px solid #fff8;color:#fff;border-radius:5px;padding:3px 10px;cursor:pointer;font:inherit}\n.load{color:var(--mute);padding:40px;text-align:center}\n</style></head>\n<body>\n<div class=\"app\">\n  <nav>\n    <button class=\"tab\" data-t=\"orders\"><span>📝 待確認訂單</span><span class=\"badge\" id=\"n-orders\">·</span></button>\n    <button class=\"tab\" data-t=\"binds\"><span>🏪 待確認店家</span><span class=\"badge\" id=\"n-binds\">·</span></button>\n    <button class=\"tab\" data-t=\"custs\"><span>🆕 新客戶</span><span class=\"badge\" id=\"n-custs\">·</span></button>\n    <button class=\"tab\" data-t=\"sup\"><span>🖨 補單</span><span class=\"badge\" id=\"n-sup\">·</span></button>\n    <button class=\"tab\" data-t=\"today\"><span>📊 今日概況</span><span></span></button>\n    <div class=\"foot\">\n      <button class=\"btn\" style=\"width:100%;margin-bottom:6px\" onclick=\"refresh(true)\">🔄 重新整理</button>\n      <button class=\"btn\" style=\"width:100%\" onclick=\"processLine(this)\">📥 立刻整理 LINE 訊息</button>\n      <p id=\"stamp\"></p>\n    </div>\n  </nav>\n  <main id=\"main\"><div class=\"load\">讀取中…</div></main>\n</div>\n<div id=\"toast\"><span id=\"toast-msg\"></span><button id=\"toast-btn\" style=\"display:none\"></button></div>\n<datalist id=\"dl-stores\"></datalist>\n<script>\nvar D = null, TAB = 'orders', BUSY = 0, TIMER = null, DIRTY = false;\ndocument.addEventListener('input', function () { DIRTY = true; });\ntry { TAB = localStorage.getItem('wbTab') || 'orders'; } catch (e) {}\n\nfunction esc(s) { return String(s == null ? '' : s).replace(/[&<>\"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '\"': '&quot;', \"'\": '&#39;' }[c]; }); }\nfunction $(id) { return document.getElementById(id); }\n\nfunction call(fn, arg) {\n  return new Promise(function (ok, fail) {\n    google.script.run.withSuccessHandler(ok).withFailureHandler(function (e) { fail(e && e.message ? e.message : String(e)); })[fn](arg);\n  });\n}\n\nfunction toast(msg, isErr, undo) {\n  var t = $('toast');\n  $('toast-msg').textContent = msg;\n  t.className = isErr ? 'err' : '';\n  var b = $('toast-btn');\n  if (undo) { b.style.display = ''; b.textContent = '復原'; b.onclick = function () { t.style.display = 'none'; undo(); }; }\n  else b.style.display = 'none';\n  t.style.display = 'flex';\n  clearTimeout(t._h);\n  t._h = setTimeout(function () { t.style.display = 'none'; }, undo ? 8000 : (isErr ? 7000 : 3500));\n}\n\nfunction refresh(manual) {\n  if (BUSY && !manual) return;\n  if (manual) $('main').innerHTML = '<div class=\"load\">讀取中…</div>';\n  call('wbData').then(function (d) {\n    D = d;\n    $('dl-stores').innerHTML = d.stores.map(function (s) { return '<option value=\"' + esc(s) + '\">'; }).join('');\n    render();\n  }).catch(function (e) { $('main').innerHTML = '<div class=\"empty\"><b>⚠</b>讀取失敗：' + esc(e) + '</div>'; });\n}\n\nfunction counts() {\n  var c = { orders: live(D.orders).length, binds: live(D.bindings).length, custs: live(D.customers).length, sup: D.mainDone ? D.supplement.groups.length : 0 };\n  Object.keys(c).forEach(function (k) { var el = $('n-' + k); el.textContent = c[k]; el.className = 'badge' + (c[k] ? ' hot' : ''); });\n  $('stamp').textContent = '更新於 ' + D.now + (D.trial ? '｜試跑模式' : '');\n}\n\nfunction render() {\n  if (!D) return;\n  counts();\n  document.querySelectorAll('nav .tab').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-t') === TAB); });\n  var f = { orders: renderOrders, binds: renderBinds, custs: renderCusts, sup: renderSup, today: renderToday }[TAB];\n  $('main').innerHTML = f();\n  DIRTY = false;\n}\n\nfunction setTab(t) {\n  if (DIRTY && !confirm('這一頁有還沒確認的修改，切換分頁會清掉，確定嗎？')) return;\n  TAB = t; try { localStorage.setItem('wbTab', t); } catch (e) {} render(); }\ndocument.querySelectorAll('nav .tab').forEach(function (b) { b.onclick = function () { setTab(b.getAttribute('data-t')); }; });\n\nfunction head(title, hint) {\n  return '<div class=\"top\"><h2>' + title + '</h2>' + (D.trial ? '<span class=\"pill\">試跑模式</span>' : '') + '<span class=\"sp\"></span></div>' +\n    (hint ? '<p class=\"hint\">' + hint + '</p>' : '');\n}\nfunction empty(msg) { return '<div class=\"empty\"><b>✅</b>' + msg + '</div>'; }\nfunction opts(list, cur, blank) {\n  var h = blank ? '<option value=\"\">' + blank + '</option>' : '';\n  if (cur && list.indexOf(cur) < 0) h += '<option value=\"' + esc(cur) + '\" selected>' + esc(cur) + '（不在清單）</option>';\n  return h + list.map(function (x) { return '<option' + (x === cur ? ' selected' : '') + ' value=\"' + esc(x) + '\">' + esc(x) + '</option>'; }).join('');\n}\n\n/* ───── 待確認訂單 ───── */\nfunction splitSys(sys) {\n  var why = [], orig = [];\n  String(sys || '').split('\\n').forEach(function (l) {\n    if (/^原文：/.test(l)) orig.push(l.replace(/^原文：/, ''));\n    else if (orig.length) orig.push(l);\n    else if (l.trim()) why.push(l.replace(/^⚠\\s*/, ''));\n  });\n  return { why: why.join('\\n'), orig: orig.join('\\n') };\n}\n\nfunction renderOrders() {\n  var h = head('待確認訂單', '核對店家、型號、數量、出貨日，沒問題按「確認出貨」，訂單就會在下一次產單時印出。');\n  if (!live(D.orders).length) return h + empty('沒有需要確認的訂單');\n  return h + D.orders.map(function (o, i) {\n    if (o._done) return '';\n    var s = splitSys(o.sys);\n    return '<div class=\"card\" id=\"o' + i + '\">' +\n      '<div class=\"row\"><span class=\"who\">' + esc(o.store || '（店家未定）') + '</span>' +\n      (o.lineName ? '<span class=\"meta\">LINE：' + esc(o.lineName) + '</span>' : '') +\n      '<span class=\"meta\">收到 ' + esc(o.recv) + '</span>' + (o.trialSheet ? '<span class=\"pill\">LINE試跑</span>' : '') + '</div>' +\n      (s.why ? '<div class=\"why\">⚠ ' + esc(s.why) + '</div>' : '') +\n      (s.orig ? '<div class=\"orig\">' + esc(s.orig) + '</div>' : '') +\n      '<div class=\"row\" style=\"margin-bottom:6px\">' +\n      '<label class=\"f\">店家<input list=\"dl-stores\" class=\"o-store\" style=\"width:230px\" value=\"' + esc(o.store) + '\" placeholder=\"輸入關鍵字搜尋\"></label>' +\n      '<label class=\"f\">出貨日<input type=\"date\" class=\"o-ship\" value=\"' + esc(o.ship) + '\"></label>' +\n      (o.note ? '<span class=\"meta\">附註：' + esc(o.note) + '</span>' : '') + '</div>' +\n      '<table class=\"items\"><tr><th>型號</th><th>數量</th><th>8pin</th><th></th></tr>' +\n      o.items.map(function (it) {\n        return '<tr data-id=\"' + esc(it.id) + '\"><td><select class=\"o-prod\">' + opts(D.products, it.product, '— 選擇型號 —') + '</select></td>' +\n          '<td><input type=\"number\" min=\"1\" class=\"o-qty\" style=\"width:80px\" value=\"' + esc(it.qty) + '\"></td>' +\n          '<td><input type=\"number\" min=\"0\" class=\"o-pin\" style=\"width:64px\" value=\"' + esc(it.pin8) + '\"></td>' +\n          '<td>' + (o.items.length > 1 ? '<button class=\"btn sm warn\" onclick=\"dropItem(this)\">移除</button>' : '') + '</td></tr>';\n      }).join('') + '</table>' +\n      '<div class=\"acts\"><button class=\"btn ok\" onclick=\"confirmOrder(' + i + ')\">✅ 確認出貨</button>' +\n      '<button class=\"btn\" onclick=\"orderStatus(' + i + ',\\'not_order\\')\">🚫 不是訂單</button>' +\n      '<button class=\"btn\" onclick=\"orderStatus(' + i + ',\\'hold\\')\">⏸ 暫緩</button>' +\n      '<button class=\"btn warn\" onclick=\"orderStatus(' + i + ',\\'cancel\\')\">✖ 取消訂單</button>' +\n      '<button class=\"btn link\" onclick=\"gotoOrder(' + i + ')\">↗ 在表格中查看</button></div></div>';\n  }).join('');\n}\n\nfunction dropItem(btn) {\n  var tr = btn.closest('tr');\n  tr.style.display = 'none';\n  tr.setAttribute('data-removed', '1');\n}\n\nfunction cardErr(el, msg) {\n  el.classList.remove('busy');\n  var e = el.querySelector('.err');\n  if (!e) { e = document.createElement('div'); e.className = 'err'; el.insertBefore(e, el.firstChild); }\n  e.textContent = '⚠ ' + msg;\n  el.style.display = '';\n}\n\n/** 樂觀更新：先把卡片收起來，伺服器失敗再放回來 */\nfunction work(el, fn, arg, onDone, undo) {\n  BUSY++;\n  el.classList.add('busy');\n  return call(fn, arg).then(function (msg) {\n    BUSY--;\n    el.style.display = 'none';\n    onDone();\n    counts();\n    toast(msg, false, undo);\n  }).catch(function (e) {\n    BUSY--;\n    cardErr(el, e);\n    toast(e, true);\n  });\n}\n\n/** 處理完的卡片只做標記，不從陣列移除（按鈕用的是索引） */\nfunction removeFrom(list, item) { item._done = true; }\nfunction live(list) { return list.filter(function (x) { return !x._done; }); }\n\nfunction confirmOrder(i) {\n  var o = D.orders[i], el = $('o' + i);\n  var store = el.querySelector('.o-store'), ship = el.querySelector('.o-ship');\n  var bad = [];\n  [store, ship].forEach(function (x) { x.classList.remove('bad'); });\n  if (D.stores.indexOf(store.value.trim()) < 0) { store.classList.add('bad'); bad.push('店家'); }\n  if (!ship.value) { ship.classList.add('bad'); bad.push('出貨日'); }\n  var items = [], removed = [];\n  el.querySelectorAll('tr[data-id]').forEach(function (tr) {\n    var id = tr.getAttribute('data-id');\n    if (tr.getAttribute('data-removed')) { removed.push(id); return; }\n    var p = tr.querySelector('.o-prod'), q = tr.querySelector('.o-qty'), n = tr.querySelector('.o-pin');\n    p.classList.toggle('bad', !p.value); q.classList.toggle('bad', !(Number(q.value) > 0));\n    if (!p.value) bad.push('型號');\n    if (!(Number(q.value) > 0)) bad.push('數量');\n    items.push({ id: id, product: p.value, qty: q.value, pin8: n.value });\n  });\n  if (!items.length) bad.push('品項');\n  if (bad.length) { cardErr(el, '還缺：' + bad.filter(function (x, k) { return bad.indexOf(x) === k; }).join('、')); return; }\n  var ids = items.map(function (x) { return x.id; }).concat(removed);\n  work(el, 'wbConfirmOrder', { sheet: o.sheet, store: store.value.trim(), ship: ship.value, items: items, removed: removed },\n    function () { removeFrom(D.orders, o); },\n    function () { undoOrder(o, ids); });\n}\n\nfunction orderStatus(i, action) {\n  var o = D.orders[i], el = $('o' + i);\n  var label = { not_order: '不是訂單', hold: '暫緩', cancel: '取消這筆訂單' }[action];\n  if (action === 'cancel' && !confirm('確定要' + label + '嗎？')) return;\n  var ids = o.items.map(function (x) { return x.id; });\n  work(el, 'wbSetOrderStatus', { sheet: o.sheet, ids: ids, action: action },\n    function () { removeFrom(D.orders, o); },\n    function () { undoOrder(o, ids); });\n}\n\nfunction undoOrder(o, ids) {\n  call('wbUndoOrder', { sheet: o.sheet, ids: ids }).then(function (m) { toast(m); refresh(); }).catch(function (e) { toast(e, true); });\n}\n\nfunction gotoOrder(i) {\n  var o = D.orders[i];\n  call('wbGoto', { kind: 'order', sheet: o.sheet, id: o.items[0].id }).then(function () { toast('已在試算表選取這筆訂單（可把工作台視窗拖到旁邊）'); }).catch(function (e) { toast(e, true); });\n}\n\n/* ───── 待確認店家 ───── */\nfunction renderBinds() {\n  var h = head('待確認店家', '新的 LINE 帳號傳來訂單時，系統用 LINE 名稱比對廠商清冊的聯絡人並先填好店家。核對後按「確認店家」，等待中的訊息會立刻整理成訂單。');\n  if (!live(D.bindings).length) return h + empty('沒有等待確認的 LINE 帳號');\n  return h + D.bindings.map(function (b, i) {\n    if (b._done) return '';\n    return '<div class=\"card\" id=\"b' + i + '\">' +\n      '<div class=\"row\"><span class=\"who\">' + esc(b.name || '（讀不到 LINE 名稱）') + '</span>' +\n      (b.parkedCount ? '<span class=\"pill\">' + b.parkedCount + ' 則訊息等待中</span>' : '') + '</div>' +\n      (b.suggest ? '<div class=\"meta\" style=\"margin-top:6px\">系統建議：' + esc(b.suggest) + '</div>' : '<div class=\"meta\" style=\"margin-top:6px\">廠商清冊找不到相符的聯絡人；是舊客戶請自己搜尋店家，新店家請按「新客戶建檔」</div>') +\n      (b.parked.length ? '<div class=\"orig\">' + b.parked.map(esc).join('\\n') + '</div>' : (b.last ? '<div class=\"orig\">' + esc(b.last) + '</div>' : '')) +\n      (b.note && !/^已確認/.test(b.note) ? '<div class=\"meta\">備註：' + esc(b.note) + '</div>' : '') +\n      '<div class=\"row\" style=\"margin-top:8px\"><label class=\"f\">店家<input list=\"dl-stores\" class=\"b-store\" style=\"width:280px\" value=\"' + esc(b.store) + '\" placeholder=\"輸入店名或聯絡人關鍵字\"></label></div>' +\n      '<div class=\"acts\"><button class=\"btn ok\" onclick=\"confirmBind(' + i + ')\">✅ 確認店家</button>' +\n      '<button class=\"btn pri\" onclick=\"startCust(' + i + ')\">➕ 新客戶建檔</button>' +\n      '<button class=\"btn\" onclick=\"nonDealer(' + i + ')\">🚫 不是經銷（之後不處理）</button>' +\n      '<button class=\"btn link\" onclick=\"gotoRow(\\'binding\\',' + b.row + ')\">↗ 在表格中查看</button></div></div>';\n  }).join('');\n}\n\nfunction confirmBind(i) {\n  var b = D.bindings[i], el = $('b' + i), inp = el.querySelector('.b-store');\n  var store = inp.value.trim();\n  inp.classList.remove('bad');\n  if (D.stores.indexOf(store) < 0) { inp.classList.add('bad'); cardErr(el, '請從清單選擇店家（輸入關鍵字會出現選項）'); return; }\n  work(el, 'wbConfirmBinding', { row: b.row, chatId: b.chatId, store: store }, function () { removeFrom(D.bindings, b); refresh(); });\n}\n\nfunction nonDealer(i) {\n  var b = D.bindings[i];\n  if (!confirm('確定「' + (b.name || '這個帳號') + '」不是經銷店家？之後這個 LINE 的訊息都不會整理成訂單。')) return;\n  work($('b' + i), 'wbNonDealer', { row: b.row, chatId: b.chatId }, function () { removeFrom(D.bindings, b); });\n}\n\nfunction startCust(i) {\n  var b = D.bindings[i], el = $('b' + i);\n  el.classList.add('busy');\n  call('wbStartCustomer', { row: b.row, chatId: b.chatId }).then(function (m) {\n    toast(m);\n    TAB = 'custs';\n    refresh(true);\n  }).catch(function (e) { cardErr(el, e); });\n}\n\nfunction gotoRow(kind, row) {\n  call('wbGoto', { kind: kind, row: row }).then(function () { toast('已在試算表選取這一列'); }).catch(function (e) { toast(e, true); });\n}\n\n/* ───── 新客戶 ───── */\nvar REQ = ['店名', '送貨地址', '電話', '價格組合', '收款條件'];\nfunction renderCusts() {\n  var h = head('新客戶建檔', '補齊紅色 * 欄位後按「建檔」：會在主檔廠商清冊最後面新增一列（不會改到其他資料），並綁定這個 LINE。');\n  if (!live(D.customers).length) return h + empty('沒有待建檔的新客戶');\n  return h + D.customers.map(function (c, i) {\n    if (c._done) return '';\n    var f = c.fields;\n    function inp(k, w) {\n      var lab = '<span>' + k + (REQ.indexOf(k) >= 0 ? ' <span class=\"req\">*</span>' : '') + '</span>';\n      if (k === '價格組合') return '<label class=\"f\">' + lab + '<select data-k=\"' + k + '\">' + opts(D.combos, f[k], '— 選擇 —') + '</select></label>';\n      if (k === '收款條件' && D.pays.length) return '<label class=\"f\">' + lab + '<select data-k=\"' + k + '\">' + opts(D.pays, f[k], '— 選擇 —') + '</select></label>';\n      return '<label class=\"f\"' + (w ? ' style=\"grid-column:span ' + w + '\"' : '') + '>' + lab + '<input data-k=\"' + k + '\" value=\"' + esc(f[k]) + '\"></label>';\n    }\n    return '<div class=\"card\" id=\"c' + i + '\">' +\n      '<div class=\"row\"><span class=\"who\">' + esc(f['店名'] || c.name || '新客戶') + '</span><span class=\"meta\">LINE：' + esc(c.name) + '</span>' +\n      (c.status ? '<span class=\"meta\">' + esc(c.status) + '</span>' : '') + '</div>' +\n      (c.first ? '<div class=\"orig\">' + esc(c.first) + '</div>' : '') +\n      '<div class=\"grid\">' + inp('店名') + inp('聯絡人') + inp('電話') + inp('送貨地址', 2) + inp('統編') +\n      inp('店家區域') + inp('價格組合') + inp('收款條件') + inp('發票樣式') + '</div>' +\n      '<div class=\"acts\" style=\"margin-top:12px\"><button class=\"btn ok\" onclick=\"createCust(' + i + ')\">✅ 建檔（寫入主檔）</button>' +\n      '<button class=\"btn\" onclick=\"saveCust(' + i + ')\">💾 先儲存</button>' +\n      '<button class=\"btn\" onclick=\"custNonDealer(' + i + ')\">🚫 不是經銷</button>' +\n      '<button class=\"btn link\" onclick=\"gotoRow(\\'customer\\',' + c.row + ')\">↗ 在表格中查看</button></div></div>';\n  }).join('');\n}\n\nfunction custFields(el) {\n  var f = {};\n  el.querySelectorAll('[data-k]').forEach(function (x) { f[x.getAttribute('data-k')] = x.value.trim(); });\n  return f;\n}\n\nfunction saveCust(i) {\n  var c = D.customers[i], el = $('c' + i), f = custFields(el);\n  el.classList.add('busy');\n  call('wbSaveCustomer', { row: c.row, chatId: c.chatId, fields: f }).then(function (m) {\n    el.classList.remove('busy'); c.fields = f; toast(m);\n  }).catch(function (e) { cardErr(el, e); });\n}\n\nfunction createCust(i) {\n  var c = D.customers[i], el = $('c' + i), f = custFields(el);\n  var miss = REQ.filter(function (k) { return !f[k]; });\n  el.querySelectorAll('[data-k]').forEach(function (x) { x.classList.toggle('bad', miss.indexOf(x.getAttribute('data-k')) >= 0); });\n  if (miss.length) { cardErr(el, '還缺：' + miss.join('、')); return; }\n  if (!confirm('確定把「' + f['店名'] + '」新增到主檔廠商清冊？')) return;\n  work(el, 'wbCreateCustomer', { row: c.row, chatId: c.chatId, fields: f }, function () { removeFrom(D.customers, c); refresh(); });\n}\n\nfunction custNonDealer(i) {\n  var c = D.customers[i];\n  if (!confirm('確定不是經銷店家？這份草稿會關閉，之後這個 LINE 的訊息不會整理成訂單。')) return;\n  work($('c' + i), 'wbCustomerNonDealer', { row: c.row, chatId: c.chatId }, function () { removeFrom(D.customers, c); });\n}\n\n/* ───── 補單 ───── */\nfunction renderSup() {\n  var s = D.supplement;\n  var h = head('補單', D.mainDone ? '10:00 主批次之後新增、今天要出貨的訂單。需要出貨就按「產生補單」，會產生出貨單、貨運單 PDF 並寄 Email。'\n    : '今天的主批次還沒執行（設定的時間到了會自動產單）。下面是目前會被印出的訂單。');\n  var errs = s.errors.length ? '<div class=\"card\"><div class=\"why\">以下資料有誤，不會產單：\\n' + esc(s.errors.join('\\n')) + '</div></div>' : '';\n  if (!s.groups.length) return h + errs + empty('目前沒有要補印的訂單');\n  return h + errs + '<div class=\"card\" id=\"supcard\">' + s.groups.map(function (g) {\n    return '<div style=\"margin-bottom:10px\"><b>' + esc(g.store) + '</b><ul class=\"list\">' + g.lines.map(function (l) { return '<li>' + esc(l) + '</li>'; }).join('') + '</ul></div>';\n  }).join('') +\n    '<div class=\"acts\"><button class=\"btn ok\" onclick=\"supplement()\">🖨 ' + (D.mainDone ? '產生補單' : '現在就產單') + '（' + s.groups.length + ' 家店）</button></div>' +\n    '<p class=\"meta\">只有一單要直接手打：到出貨清單把狀態改成「已手打」。</p></div>';\n}\n\nfunction supplement() {\n  if (!confirm('確定產生出貨單？')) return;\n  var el = $('supcard');\n  el.classList.add('busy');\n  BUSY++;\n  call('wbSupplement').then(function (m) { BUSY--; toast(m); TAB = 'today'; refresh(true); })\n    .catch(function (e) { BUSY--; cardErr(el, e); });\n}\n\n/* ───── 今日概況 ───── */\nfunction renderToday() {\n  var ov = D.overview;\n  var h = head('今日概況（' + D.today.slice(5).replace('-', '/') + '）');\n  h += '<div class=\"stat\"><div><span class=\"meta\">待確認訂單</span><b>' + live(D.orders).length + '</b></div>' +\n    '<div><span class=\"meta\">今天待出貨（還沒產單）</span><b>' + ov.counts.ready + '</b></div>' +\n    '<div><span class=\"meta\">今天已產單</span><b>' + ov.counts.done + '</b></div>' +\n    '<div><span class=\"meta\">待確認店家／新客戶</span><b>' + live(D.bindings).length + '／' + live(D.customers).length + '</b></div></div>';\n  h += '<div class=\"card\"><b>今天的出貨單</b>';\n  if (!ov.batches.length) h += '<p class=\"meta\">今天還沒有產單</p>';\n  else h += ov.batches.map(function (b) {\n    return '<div class=\"row\" style=\"padding:8px 0;border-bottom:1px solid var(--line)\"><span>' + esc(b.time) + '</span><b>' + esc(b.type) + '</b>' +\n      '<span class=\"meta\">' + esc(b.stores) + ' 家店｜' + esc(b.nos) + '</span><span class=\"sp\" style=\"flex:1\"></span>' +\n      (b.inv ? '<a class=\"btn\" target=\"_blank\" href=\"' + esc(b.inv) + '\">📄 出貨單 PDF</a>' : '') +\n      (b.lbl ? '<a class=\"btn\" target=\"_blank\" href=\"' + esc(b.lbl) + '\">📦 貨運單 PDF</a>' : '') + '</div>';\n  }).join('');\n  return h + '</div>';\n}\n\nfunction processLine(btn) {\n  btn.disabled = true; btn.textContent = '整理中…';\n  call('wbProcessLine').then(function (m) { toast(m); refresh(); }).catch(function (e) { toast(e, true); })\n    .then(function () { btn.disabled = false; btn.textContent = '📥 立刻整理 LINE 訊息'; });\n}\n\nrefresh(true);\n// 每 3 分鐘自動更新（正在輸入或處理中就跳過，避免蓋掉還沒按確認的修改）\nTIMER = setInterval(function () {\n  var a = document.activeElement;\n  if (BUSY || DIRTY || (a && /INPUT|SELECT/.test(a.tagName))) return;\n  refresh();\n}, 180000);\n</script>\n</body></html>\n";
