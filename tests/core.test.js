@@ -259,3 +259,22 @@ test('國定假日：只取平日放假的國定假日與補假，一般週末�
   assert.deepStrictEqual(Core.parseTwCalendar(list).map(h => h.date), ['2026-01-01', '2026-02-16', '2026-03-02', '2026-04-03']);
   assert.strictEqual(Core.isShippingDay('2026-01-01', Core.parseTwCalendar(list).map(h => h.date), false), false);
 });
+
+test('10+1例外：指定店家的電力盒不送，其他型號照送', () => {
+  const ex = Core.parseGiftExcept('森山:DCB-6000；格錸:DCB-6000；豪大：DCB-6000');
+  assert.strictEqual(ex.length, 3);
+  const opts = { today: '2026-12-07', vendors: ['格錸車業', '麥斯二輪'], products: ['GPB-2000', 'DCB-6000'], eligible: ['GPB-2000', 'DCB-6000'], giftExcept: ex };
+  const rows = [
+    { id: '1', shipDate: '2026-12-07', store: '格錸車業', product: 'DCB-6000', qty: 20, status: '待出貨' },
+    { id: '2', shipDate: '2026-12-07', store: '格錸車業', product: 'GPB-2000', qty: 10, status: '待出貨' },
+    { id: '3', shipDate: '2026-12-07', store: '麥斯二輪', product: 'DCB-6000', qty: 10, status: '待出貨' }
+  ];
+  const g = Core.buildGroups(rows, opts).groups;
+  const lines = {}; g.forEach(x => x.lines.forEach(l => { lines[x.store + l.product] = l.note; }));
+  assert.strictEqual(lines['格錸車業DCB-6000'], '');
+  assert.strictEqual(lines['格錸車業GPB-2000'], '10+1');
+  assert.strictEqual(lines['麥斯二輪DCB-6000'], '10+1');
+  const led = Core.ledgerRows({ store: '格錸車業', orderNo: 'X', lines: [{ product: 'DCB-6000', qty: 20 }] }, 'D', { eligible: opts.eligible, giftExcept: ex });
+  assert.strictEqual(led.length, 1); // 沒有特贈列
+  assert.deepStrictEqual(Core.parseGiftExcept('森山')[0], { store: '森山', products: [] });
+});

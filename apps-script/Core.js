@@ -49,15 +49,33 @@ var Core = (function () {
   }
 
   /** 買十送一：同品項每 10 個送 1 個，不跨品項；同一天出貨的同型號先合併再計算 */
-  function giftQty(qty, product, eligible) {
+  function giftQty(qty, product, eligible, store, except) {
     if (eligible && eligible.length && eligible.indexOf(product) < 0) return 0;
+    if (giftExcluded(store, product, except)) return 0;
     return Math.floor(Number(qty) / 10);
   }
 
+  /**
+   * 「10+1例外」設定：店名關鍵字:型號，多組用逗號或分號分隔；型號可用 / 分隔多個，省略＝這家店所有型號都不送
+   * 例：森山:DCB-6000；格錸:DCB-6000；豪大:DCB-6000
+   */
+  function parseGiftExcept(s) {
+    return String(s || '').split(/[,，;；\n]/).map(function (x) { return x.trim(); }).filter(String).map(function (x) {
+      var m = x.split(/[:：]/);
+      return { store: m[0].trim(), products: (m[1] || '').split(/[\/、]/).map(function (p) { return p.trim(); }).filter(String) };
+    }).filter(function (e) { return e.store; });
+  }
+
+  function giftExcluded(store, product, except) {
+    return (except || []).some(function (e) {
+      return String(store || '').indexOf(e.store) >= 0 && (!e.products.length || e.products.indexOf(product) >= 0);
+    });
+  }
+
   /** 附註欄，沿用現有寫法，例：10+1/8P*2 */
-  function buildNote(line, eligible) {
+  function buildNote(line, eligible, store, except) {
     var parts = [];
-    var gift = giftQty(line.qty, line.product, eligible);
+    var gift = giftQty(line.qty, line.product, eligible, store, except);
     if (gift > 0) parts.push(line.qty + '+' + gift);
     var pin8 = Number(line.pin8) || 0;
     if (pin8 > 0) parts.push('8P*' + pin8);
@@ -68,7 +86,7 @@ var Core = (function () {
   /**
    * 把出貨清單的列整理成「每家店一張出貨單」。
    * rows: [{id, shipDate, store, product, qty, pin8, note, status}]
-   * opts: { today, vendors: [店名], products: [型號], eligible: [10+1 適用型號] }
+   * opts: { today, vendors: [店名], products: [型號], eligible: [10+1 適用型號], giftExcept: parseGiftExcept(設定) }
    * 回傳 { groups: [{store, rowIds, lines:[{product, qty, note}]}], errors: [{rowId, message}] }
    */
   function buildGroups(rows, opts) {
@@ -106,7 +124,7 @@ var Core = (function () {
         discount: sumAmount(list, 'discount'),
         paid: sumAmount(list, 'paid'),
         lines: merged.map(function (m) {
-          return { product: m.product, qty: m.qty, note: buildNote(m, opts.eligible) };
+          return { product: m.product, qty: m.qty, note: buildNote(m, opts.eligible, store, opts.giftExcept) };
         })
       });
     });
@@ -215,7 +233,7 @@ var Core = (function () {
     g.lines.forEach(function (l) {
       rows.push([date, '', '出庫', l.product, l.qty, opts.staff || '系統', opts.channel || 'B2B廠商', g.store, opts.pay || '',
         '單據 ' + g.orderNo + (opts.batchId ? '／批次 ' + opts.batchId : ''), l.subtotal === '' || l.subtotal == null ? '' : Number(l.subtotal) || 0]);
-      var gift = giftQty(l.qty, l.product, opts.eligible);
+      var gift = giftQty(l.qty, l.product, opts.eligible, g.store, opts.giftExcept);
       if (gift > 0) rows.push([date, '', '出庫', l.product, gift, opts.staff || '系統', '特贈', g.store, '', '10+1 贈品／單據 ' + g.orderNo, '']);
     });
     return rows;
@@ -411,6 +429,7 @@ var Core = (function () {
     formatOrderNo: formatOrderNo,
     nextOrderNo: nextOrderNo,
     giftQty: giftQty,
+    parseGiftExcept: parseGiftExcept,
     buildNote: buildNote,
     buildGroups: buildGroups,
     ledgerRows: ledgerRows,

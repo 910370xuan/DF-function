@@ -1,6 +1,6 @@
 /* 華暉出貨自動化：請整份貼進 Apps Script 的 Code.gs（取代原本內容）。由 scripts/bundle.js 產生，請勿手改。 */
 
-var APP_VERSION = '2026-12-04 08:09';
+var APP_VERSION = '2026-12-07 09:33';
 
 /**
  * 純邏輯（不呼叫任何 Google 服務），Apps Script 與 Node 測試共用。
@@ -53,15 +53,33 @@ var Core = (function () {
   }
 
   /** 買十送一：同品項每 10 個送 1 個，不跨品項；同一天出貨的同型號先合併再計算 */
-  function giftQty(qty, product, eligible) {
+  function giftQty(qty, product, eligible, store, except) {
     if (eligible && eligible.length && eligible.indexOf(product) < 0) return 0;
+    if (giftExcluded(store, product, except)) return 0;
     return Math.floor(Number(qty) / 10);
   }
 
+  /**
+   * 「10+1例外」設定：店名關鍵字:型號，多組用逗號或分號分隔；型號可用 / 分隔多個，省略＝這家店所有型號都不送
+   * 例：森山:DCB-6000；格錸:DCB-6000；豪大:DCB-6000
+   */
+  function parseGiftExcept(s) {
+    return String(s || '').split(/[,，;；\n]/).map(function (x) { return x.trim(); }).filter(String).map(function (x) {
+      var m = x.split(/[:：]/);
+      return { store: m[0].trim(), products: (m[1] || '').split(/[\/、]/).map(function (p) { return p.trim(); }).filter(String) };
+    }).filter(function (e) { return e.store; });
+  }
+
+  function giftExcluded(store, product, except) {
+    return (except || []).some(function (e) {
+      return String(store || '').indexOf(e.store) >= 0 && (!e.products.length || e.products.indexOf(product) >= 0);
+    });
+  }
+
   /** 附註欄，沿用現有寫法，例：10+1/8P*2 */
-  function buildNote(line, eligible) {
+  function buildNote(line, eligible, store, except) {
     var parts = [];
-    var gift = giftQty(line.qty, line.product, eligible);
+    var gift = giftQty(line.qty, line.product, eligible, store, except);
     if (gift > 0) parts.push(line.qty + '+' + gift);
     var pin8 = Number(line.pin8) || 0;
     if (pin8 > 0) parts.push('8P*' + pin8);
@@ -72,7 +90,7 @@ var Core = (function () {
   /**
    * 把出貨清單的列整理成「每家店一張出貨單」。
    * rows: [{id, shipDate, store, product, qty, pin8, note, status}]
-   * opts: { today, vendors: [店名], products: [型號], eligible: [10+1 適用型號] }
+   * opts: { today, vendors: [店名], products: [型號], eligible: [10+1 適用型號], giftExcept: parseGiftExcept(設定) }
    * 回傳 { groups: [{store, rowIds, lines:[{product, qty, note}]}], errors: [{rowId, message}] }
    */
   function buildGroups(rows, opts) {
@@ -110,7 +128,7 @@ var Core = (function () {
         discount: sumAmount(list, 'discount'),
         paid: sumAmount(list, 'paid'),
         lines: merged.map(function (m) {
-          return { product: m.product, qty: m.qty, note: buildNote(m, opts.eligible) };
+          return { product: m.product, qty: m.qty, note: buildNote(m, opts.eligible, store, opts.giftExcept) };
         })
       });
     });
@@ -219,7 +237,7 @@ var Core = (function () {
     g.lines.forEach(function (l) {
       rows.push([date, '', '出庫', l.product, l.qty, opts.staff || '系統', opts.channel || 'B2B廠商', g.store, opts.pay || '',
         '單據 ' + g.orderNo + (opts.batchId ? '／批次 ' + opts.batchId : ''), l.subtotal === '' || l.subtotal == null ? '' : Number(l.subtotal) || 0]);
-      var gift = giftQty(l.qty, l.product, opts.eligible);
+      var gift = giftQty(l.qty, l.product, opts.eligible, g.store, opts.giftExcept);
       if (gift > 0) rows.push([date, '', '出庫', l.product, gift, opts.staff || '系統', '特贈', g.store, '', '10+1 贈品／單據 ' + g.orderNo, '']);
     });
     return rows;
@@ -415,6 +433,7 @@ var Core = (function () {
     formatOrderNo: formatOrderNo,
     nextOrderNo: nextOrderNo,
     giftQty: giftQty,
+    parseGiftExcept: parseGiftExcept,
     buildNote: buildNote,
     buildGroups: buildGroups,
     ledgerRows: ledgerRows,
@@ -956,6 +975,7 @@ var CONFIG_DEFAULTS = [
   ['歷史一致自動判定', true, '只寫「小電池／備用電池／電池×N」時，這家店最近 3 筆小電池訂單都是同一型號就直接判定；「老樣子」「同上次」「10+1」一律待確認；取消勾選＝全部待確認'],
   ['自動國定假日', true, '自動排除國定假日與補假（人事行政總處辦公日曆）；「假日」工作表只要填公司額外休假'],
   ['10+1適用型號', 'GPB-2000,GPB-2000A,GPB-2000S,DCB-6000', '逗號分隔；空白代表所有型號'],
+  ['10+1例外', '森山:DCB-6000；格錸:DCB-6000；豪大:DCB-6000', '這些店的指定型號不送 10+1。格式：店名關鍵字:型號，多組用；分隔；型號省略＝這家店全部不送'],
   ['開發票價格組合', 'D(稅外加)', '客戶訊息提到統編／發票時，這張單改用的價格組合'],
   ['出貨單列印列', '1-57', '第一聯＋第二聯印在同一頁（對應原本第 57 列的分頁符號）'],
   ['出貨單列印欄數', 9, 'A～I 欄'],
@@ -1118,7 +1138,7 @@ function runBatch_(type, opts) {
       vendors: readVendorNames_(),
       products: readProducts_(),
       combos: readCombos_(),
-      eligible: splitList_(cfg['10+1適用型號'])
+      eligible: splitList_(cfg['10+1適用型號']), giftExcept: Core.parseGiftExcept(cfg['10+1例外'])
     });
     writeRowMessages_(orders, built.errors);
 
@@ -1301,7 +1321,7 @@ function appendLedger_(groups, today, batchId, cfg) {
   var eligible = splitList_(cfg['10+1適用型號']);
   var rows = [];
   groups.forEach(function (g) {
-    rows = rows.concat(Core.ledgerRows({ store: g.store, orderNo: g.orderNo, lines: g.lines }, date, { eligible: eligible, pay: g.pay, batchId: batchId }));
+    rows = rows.concat(Core.ledgerRows({ store: g.store, orderNo: g.orderNo, lines: g.lines }, date, { eligible: eligible, giftExcept: Core.parseGiftExcept(cfg['10+1例外']), pay: g.pay, batchId: batchId }));
   });
   if (!rows.length) return 0;
   var data = sh.getRange(1, 1, sh.getLastRow(), 11).getValues();
@@ -1416,7 +1436,7 @@ function exportBlob_(ssId, format, params) {
 function supplementSection_(today) {
   var cfg = readConfig_();
   var built = Core.buildGroups(readOrders_().rows, {
-    today: today, vendors: readVendorNames_(), products: readProducts_(), eligible: splitList_(cfg['10+1適用型號'])
+    today: today, vendors: readVendorNames_(), products: readProducts_(), eligible: splitList_(cfg['10+1適用型號']), giftExcept: Core.parseGiftExcept(cfg['10+1例外'])
   });
   if (!built.groups.length && !built.errors.length) return null;
   var url = SpreadsheetApp.getActive().getUrl();
@@ -3711,7 +3731,7 @@ function wbPays_() {
 function wbSupplementList_(today) {
   var cfg = readConfig_();
   var built = Core.buildGroups(readOrders_().rows, {
-    today: today, vendors: readVendorNames_(), products: readProducts_(), eligible: splitList_(cfg['10+1適用型號'])
+    today: today, vendors: readVendorNames_(), products: readProducts_(), eligible: splitList_(cfg['10+1適用型號']), giftExcept: Core.parseGiftExcept(cfg['10+1例外'])
   });
   return {
     groups: built.groups.map(function (g) {

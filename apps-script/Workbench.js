@@ -145,7 +145,7 @@ function wbPays_() {
 function wbSupplementList_(today) {
   var cfg = readConfig_();
   var built = Core.buildGroups(readOrders_().rows, {
-    today: today, vendors: readVendorNames_(), products: readProducts_(), eligible: splitList_(cfg['10+1適用型號'])
+    today: today, vendors: readVendorNames_(), products: readProducts_(), eligible: splitList_(cfg['10+1適用型號']), giftExcept: Core.parseGiftExcept(cfg['10+1例外'])
   });
   return {
     groups: built.groups.map(function (g) {

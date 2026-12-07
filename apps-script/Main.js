@@ -39,6 +39,7 @@ var CONFIG_DEFAULTS = [
   ['歷史一致自動判定', true, '只寫「小電池／備用電池／電池×N」時，這家店最近 3 筆小電池訂單都是同一型號就直接判定；「老樣子」「同上次」「10+1」一律待確認；取消勾選＝全部待確認'],
   ['自動國定假日', true, '自動排除國定假日與補假（人事行政總處辦公日曆）；「假日」工作表只要填公司額外休假'],
   ['10+1適用型號', 'GPB-2000,GPB-2000A,GPB-2000S,DCB-6000', '逗號分隔；空白代表所有型號'],
+  ['10+1例外', '森山:DCB-6000；格錸:DCB-6000；豪大:DCB-6000', '這些店的指定型號不送 10+1。格式：店名關鍵字:型號，多組用；分隔；型號省略＝這家店全部不送'],
   ['開發票價格組合', 'D(稅外加)', '客戶訊息提到統編／發票時，這張單改用的價格組合'],
   ['出貨單列印列', '1-57', '第一聯＋第二聯印在同一頁（對應原本第 57 列的分頁符號）'],
   ['出貨單列印欄數', 9, 'A～I 欄'],
@@ -201,7 +202,7 @@ function runBatch_(type, opts) {
       vendors: readVendorNames_(),
       products: readProducts_(),
       combos: readCombos_(),
-      eligible: splitList_(cfg['10+1適用型號'])
+      eligible: splitList_(cfg['10+1適用型號']), giftExcept: Core.parseGiftExcept(cfg['10+1例外'])
     });
     writeRowMessages_(orders, built.errors);
 
@@ -384,7 +385,7 @@ function appendLedger_(groups, today, batchId, cfg) {
   var eligible = splitList_(cfg['10+1適用型號']);
   var rows = [];
   groups.forEach(function (g) {
-    rows = rows.concat(Core.ledgerRows({ store: g.store, orderNo: g.orderNo, lines: g.lines }, date, { eligible: eligible, pay: g.pay, batchId: batchId }));
+    rows = rows.concat(Core.ledgerRows({ store: g.store, orderNo: g.orderNo, lines: g.lines }, date, { eligible: eligible, giftExcept: Core.parseGiftExcept(cfg['10+1例外']), pay: g.pay, batchId: batchId }));
   });
   if (!rows.length) return 0;
   var data = sh.getRange(1, 1, sh.getLastRow(), 11).getValues();
@@ -499,7 +500,7 @@ function exportBlob_(ssId, format, params) {
 function supplementSection_(today) {
   var cfg = readConfig_();
   var built = Core.buildGroups(readOrders_().rows, {
-    today: today, vendors: readVendorNames_(), products: readProducts_(), eligible: splitList_(cfg['10+1適用型號'])
+    today: today, vendors: readVendorNames_(), products: readProducts_(), eligible: splitList_(cfg['10+1適用型號']), giftExcept: Core.parseGiftExcept(cfg['10+1例外'])
   });
   if (!built.groups.length && !built.errors.length) return null;
   var url = SpreadsheetApp.getActive().getUrl();
