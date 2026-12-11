@@ -48,13 +48,7 @@ function draftNewCustomer_(chatId, text, res, items, quiet) {
   row[NC['狀態']] = '待補資料';
   sh.appendRow(row);
   formatNewCustomerSheet_(sh);
-  if (quiet) return;
-  notifyQuiet_('【出貨】新客戶待建檔：' + (info.storeName || lineName || '未知店名'),
-    '<p>有一個 LINE 對話找不到對應的店家，系統已在「' + NEW_SHEET + '」建立草稿：</p><ul>' +
-    '<li>店名：' + esc_(info.storeName || '（未抓到，請補）') + '</li><li>地址：' + esc_(info.address || '（未抓到，請補）') + '</li>' +
-    '<li>電話：' + esc_(info.phone || '（未抓到，請補）') + '</li><li>預設價格組合：' + esc_(combo) + '</li></ul>' +
-    '<p>請補齊資料、選擇收款條件，確認無誤後勾「確認建檔」，系統會新增到主檔廠商清冊（只新增一列，不會改到其他資料）並綁定這個 LINE。</p>' +
-    '<p><a href="' + SpreadsheetApp.getActive().getUrl() + '">開啟華暉出貨自動化</a></p>', []);
+  // 不即時寄信：併入每小時的確認信
 }
 
 function bindingName_(chatId) {

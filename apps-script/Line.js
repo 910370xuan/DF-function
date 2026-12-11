@@ -385,7 +385,7 @@ function processLineLocked_(force) {
       chat: chat, type: r[LOG_COL['類型']], text: String(r[LOG_COL['內容']]), messageId: r[LOG_COL['訊息ID']], quoted: String(r[LOG_COL['引用訊息ID']] || '')
     });
   });
-  if (!msgs.length) { notifyUnbound_(); return '沒有待處理的訊息'; }
+  if (!msgs.length) return '沒有待處理的訊息';
 
   var hm = Utilities.formatDate(new Date(), TZ, 'HH:mm');
   var forceNow = force || (hm >= cfg['強制合併時間'] && hm < cfg['當日截止時間']);
@@ -399,7 +399,6 @@ function processLineLocked_(force) {
     var kind = handleSegment_(seg, ctx, log);
     counts[kind]++;
   });
-  notifyUnbound_();
   return '處理 ' + segs.length + ' 段對話：明確 ' + counts.order + '、待確認 ' + counts.unclear + '、非訂單 ' + counts.not_order + '、回收 ' + counts.recycle + (counts.parked ? '、等待確認店家 ' + counts.parked : '') + (counts.dup ? '、重複略過 ' + counts.dup : '') +
     (msgs.length && !segs.length ? '（客戶可能還在輸入，' + (cfg['合併等待分鐘'] || 10) + ' 分鐘沒有新訊息後才會處理）' : '');
 }
@@ -484,7 +483,7 @@ function handleSegment_(seg, ctx, log) {
       mark('回收：已寫入 ' + where);
     } catch (e) {
       mark('回收：寫入失敗');
-      notifyQuiet_('【出貨】回收未能寫入主檔', '<p>' + esc_(rStore + ' 回收 ' + qty + ' 個：' + (e && e.message || e)) + '</p><p>原文：' + esc_(text) + '</p><p>請手動登記到回收統計。</p>', []);
+      dayNote_('⚠ 回收未能寫入主檔：' + esc_(rStore + ' 回收 ' + qty + ' 個：' + (e && e.message || e)) + '，原文「' + esc_(text.slice(0, 60)) + '」，請手動登記到回收統計');
     }
     return 'recycle';
   }
@@ -753,69 +752,146 @@ function applyBinding_(userId, store) {
 }
 
 /** 新的、尚未綁定的 LINE 帳號：寄一次通知 */
-function notifyUnbound_() {
-  var sh = ensureSheet_(LINE_SHEET.BIND, BIND_HEADERS);
-  if (sh.getLastRow() < 2) return;
-  migrateBindConfirm_(sh);
-  var data = sh.getRange(2, 1, sh.getLastRow() - 1, BIND_OK).getValues();
-  var agentsNow = readAgentChats_();
-  var fresh = [];
-  data.forEach(function (r, i) {
-    if (r[0] && r[BIND_OK - 1] !== true && r[6] !== true && String(r[4]).indexOf('已通知') < 0 && String(r[4]).indexOf('已確認') < 0 && !/業務|代訂/.test(String(r[4])) && !agentsNow[r[0]]) {
-      fresh.push(r);
-      sh.getRange(i + 2, 5).setValue('已通知 ' + Utilities.formatDate(new Date(), TZ, 'MM/dd HH:mm'));
-    }
-  });
-  if (!fresh.length) return;
-  notifyQuiet_('【出貨】有 ' + fresh.length + ' 個 LINE 帳號的訂單等待確認店家',
-    '<p>以下 LINE 帳號傳了訂單，但還沒確認是哪一家店。<b>訂單先保留，確認店家後才會出現在出貨清單</b>。系統已用 LINE 名稱比對廠商清冊的聯絡人：</p><ul>' +
-    fresh.map(function (r) {
-      return '<li>' + esc_(r[1] || '（未取得名稱）') + '：「' + esc_(String(r[7] || '').slice(0, 40)) + '」' + (r[5] ? '　→ 系統建議：<b>' + esc_(r[5]) + '</b>' : '　→ 找不到相符店家') + '</li>';
-    }).join('') + '</ul><p>請到「' + LINE_SHEET.BIND + '」：<b>店家</b>欄核對（不對就從下拉選單改），再勾<b>確認店家</b>，訂單會立刻進出貨清單。<br>' +
-    '不是經銷店家（一般消費者、廠商）：勾「非經銷」。新客戶：到「新客戶待建檔」補資料後勾「確認建檔」。</p>' +
-    '<p><a href="' + SpreadsheetApp.getActive().getUrl() + '">開啟華暉出貨自動化</a></p>', []);
+/* ───────────── 主動寄信：10:00 產單信 → 之後每小時（有新的才寄）→ 16:00 庫存登記完成 ───────────── */
+
+/** 今天已經通知過的項目（同一件事一天只提醒一次；隔天重新計算） */
+function mailState_(today) {
+  var props = PropertiesService.getScriptProperties();
+  var st = {};
+  try { st = JSON.parse(props.getProperty('mailState') || '{}'); } catch (e) { st = {}; }
+  if (st.date !== today) st = { date: today, orders: {}, sup: {}, binds: {}, drafts: {} };
+  return st;
+}
+function saveMailState_(st) { PropertiesService.getScriptProperties().setProperty('mailState', JSON.stringify(st)); }
+
+/** 不急的事（回收表建立、回收寫入失敗…）先記下來，16:00 的信一起附上 */
+function dayNote_(html) {
+  var props = PropertiesService.getScriptProperties();
+  var today = fmtDate_(new Date());
+  var n = {};
+  try { n = JSON.parse(props.getProperty('dayNotes') || '{}'); } catch (e) { n = {}; }
+  if (n.date !== today) n = { date: today, items: [] };
+  n.items.push(Utilities.formatDate(new Date(), TZ, 'HH:mm') + ' ' + html);
+  props.setProperty('dayNotes', JSON.stringify(n).slice(0, 8500));
+}
+function readDayNotes_(today) {
+  try { var n = JSON.parse(PropertiesService.getScriptProperties().getProperty('dayNotes') || '{}'); return n.date === today ? n.items : []; } catch (e) { return []; }
 }
 
-/* ───────────── 12:00 起每小時：待確認／補單確認郵件 ───────────── */
-
 /**
- * 每小時一封（12:00、13:00 … 到「確認郵件結束時間」），只有在
- *   ・有「待確認」訂單，或
- *   ・主批次後有今天要出、還沒產單的訂單（是否補單）
- * 時才寄；兩者都沒有就不寄。最後一個時段若有沒寄過的「不是訂單」訊息，也會寄一次讓客服掃一眼。
+ * 每小時一封（主批次後到截止時間前）：只有出現「新的」需要處理的事才寄
+ *   新的待確認訂單、新的待補單店家、新的待確認店家 LINE 帳號、新的新客戶草稿
+ * 已經通知過、已確認或已產單的不會再提醒；都沒有新的就不寄。
  */
-function hourlyConfirmMail_(today, hm, props, isLast) {
+function hourlyConfirmMail_(today, hm) {
+  var st = mailState_(today);
+  var ss = SpreadsheetApp.getActive();
   var cfg = readConfig_();
-  var pending = pendingConfirmList_();
-  var sup = (props.getProperty('mainDone') === today && hm < cfg['當日截止時間']) ? supplementSection_(today) : null;
-  var since = Number(props.getProperty('nonOrderSince') || 0);
-  var nonOrders = nonOrdersSince_(today, since);
-  if (!pending.length && !sup && !(isLast && nonOrders.length)) return false;
 
-  var url = SpreadsheetApp.getActive().getUrl();
-  var html = '';
-  if (sup) html += sup.html;
-  if (pending.length) {
-    html += '<p>⚠ 還有 <b>' + pending.length + '</b> 筆待確認（核對後勾「確認」或把狀態改成「待出貨」）：</p><table border="1" cellpadding="4" style="border-collapse:collapse"><tr><th>工作表</th><th>店家</th><th>品項</th><th>出貨日</th><th>原因／原文</th></tr>' +
-      pending.map(function (x) { return '<tr><td>' + esc_(x[0]) + '</td><td>' + esc_(x[1]) + '</td><td>' + esc_((x[2] || '?') + ' × ' + (x[3] || '?')) + '</td><td>' + esc_(x[5]) + '</td><td>' + esc_(x[4]).replace(/\n/g, '<br>') + '</td></tr>'; }).join('') + '</table>';
+  var pending = pendingConfirmList_();
+  var newPending = pending.filter(function (x) { return !st.orders[x[6]]; });
+  var oldPending = pending.length - newPending.length;
+
+  var built = Core.buildGroups(readOrders_().rows, {
+    today: today, vendors: readVendorNames_(), products: readProducts_(), eligible: splitList_(cfg['10+1適用型號']), giftExcept: Core.parseGiftExcept(cfg['10+1例外'])
+  });
+  var newSup = built.groups.filter(function (g) { return g.rowIds.some(function (id) { return !st.sup[id]; }); });
+
+  var newBinds = [], bsh = ss.getSheetByName(LINE_SHEET.BIND);
+  if (bsh && bsh.getLastRow() > 1) {
+    var agents = readAgentChats_();
+    bsh.getRange(2, 1, bsh.getLastRow() - 1, BIND_OK).getValues().forEach(function (r) {
+      if (r[0] && r[BIND_OK - 1] !== true && r[6] !== true && !agents[r[0]] && !/業務|代訂/.test(String(r[4])) && !st.binds[r[0]]) newBinds.push(r);
+    });
   }
-  if (nonOrders.length) {
-    html += '<p>判斷為「不是訂單」的訊息（請掃一眼，有漏判的再補單）：</p><ul>' +
-      nonOrders.map(function (t) { return '<li>' + esc_(t) + '</li>'; }).join('') + '</ul>';
+  var newDrafts = [], dsh = ss.getSheetByName(NEW_SHEET);
+  if (dsh && dsh.getLastRow() > 1) {
+    dsh.getRange(2, 1, dsh.getLastRow() - 1, NEW_HEADERS.length).getValues().forEach(function (r) {
+      if (r[NC['LINE對話ID']] && !/^(已建檔|非經銷|已綁定)/.test(String(r[NC['狀態']])) && !st.drafts[r[NC['LINE對話ID']]]) newDrafts.push(r);
+    });
   }
-  var ship = shipSoonList_(today);
-  if (ship.rows.length) {
-    html += '<p>📦 今天與下個出貨日（' + ship.next.slice(5).replace('-', '/') + '）的待出貨，請對照在 LINE 答應客戶的日期：</p><table border="1" cellpadding="4" style="border-collapse:collapse"><tr><th>出貨</th><th>店家</th><th>品項</th><th>附註</th></tr>' +
-      ship.rows.map(function (x) { return '<tr><td>' + esc_(x[0]) + '</td><td>' + esc_(x[1]) + '</td><td>' + esc_(x[2] + ' × ' + x[3]) + '</td><td>' + esc_(x[4] || '') + '</td></tr>'; }).join('') + '</table>';
+  if (!newPending.length && !newSup.length && !newBinds.length && !newDrafts.length) return false;
+
+  var T = '<table border="1" cellpadding="4" style="border-collapse:collapse">';
+  var html = '<p>以下是 ' + hm.slice(0, 2) + ':00 前新出現、需要處理的項目，請打開工作台（選單「華暉出貨 → 🧰 開啟工作台」）處理：</p>';
+  if (newSup.length) {
+    html += '<h3>🖨 待補單 ' + newSup.length + ' 家店</h3>' + groupsTable_(newSup) +
+      '<p>需要出貨：工作台 →「補單」→ 右上角「一鍵列印」或「一鍵寄送」。</p>';
   }
-  html += '<p><a href="' + url + '">開啟華暉出貨自動化</a></p>';
+  if (newPending.length) {
+    html += '<h3>📝 待確認訂單 ' + newPending.length + ' 筆</h3>' + T + '<tr><th>店家</th><th>品項</th><th>出貨日</th><th>原因／原文</th></tr>' +
+      newPending.map(function (x) { return '<tr><td>' + esc_(x[1]) + '</td><td>' + esc_((x[2] || '?') + ' × ' + (x[3] || '?')) + '</td><td>' + esc_(x[5]) + '</td><td>' + esc_(x[4]).replace(/\n/g, '<br>') + '</td></tr>'; }).join('') + '</table>';
+  }
+  if (oldPending) html += '<p>（另有 ' + oldPending + ' 筆之前通知過、仍待確認）</p>';
+  if (newBinds.length) {
+    html += '<h3>🏪 待確認店家 ' + newBinds.length + ' 個 LINE 帳號</h3><ul>' + newBinds.map(function (r) {
+      return '<li>' + esc_(r[1] || '（未取得名稱）') + '：「' + esc_(String(r[7] || '').slice(0, 40)) + '」' + (r[5] ? '　→ 系統建議：<b>' + esc_(r[5]) + '</b>' : '　→ 找不到相符店家') + '</li>';
+    }).join('') + '</ul><p>確認店家後，這個帳號的訂單才會出現。</p>';
+  }
+  if (newDrafts.length) {
+    html += '<h3>🆕 新客戶待建檔 ' + newDrafts.length + ' 筆</h3><ul>' + newDrafts.map(function (r) {
+      return '<li>' + esc_(r[NC['店名']] || r[NC['LINE名稱']] || '未知店名') + '：「' + esc_(String(r[NC['第一則訊息']] || '').slice(0, 40)) + '」</li>';
+    }).join('') + '</ul>';
+  }
+  html += '<p><a href="' + ss.getUrl() + '">開啟華暉出貨自動化</a></p>';
   var parts = [];
-  if (pending.length) parts.push('待確認 ' + pending.length + ' 筆');
-  if (sup) parts.push(sup.count + ' 家店待補單');
-  if (!parts.length) parts.push('今天的非訂單訊息');
-  notifyQuiet_('【出貨】' + hm.slice(0, 2) + ':00 ' + parts.join('、') + (sup ? '，是否需要補單？' : ''), html, []);
-  props.setProperty('nonOrderSince', String(Date.now()));
+  if (newSup.length) parts.push(newSup.length + ' 家店待補單');
+  if (newPending.length) parts.push('待確認訂單 ' + newPending.length + ' 筆');
+  if (newBinds.length) parts.push('待確認店家 ' + newBinds.length);
+  if (newDrafts.length) parts.push('新客戶 ' + newDrafts.length);
+  if (!notifyQuiet_('【出貨】' + hm.slice(0, 2) + ':00 ' + parts.join('、'), html, [])) return false; // 沒寄出就不標記，下個小時再試
+
+  newPending.forEach(function (x) { st.orders[x[6]] = 1; });
+  newSup.forEach(function (g) { g.rowIds.forEach(function (id) { st.sup[id] = 1; }); });
+  newBinds.forEach(function (r) { st.binds[r[0]] = 1; });
+  newDrafts.forEach(function (r) { st.drafts[r[NC['LINE對話ID']]] = 1; });
+  saveMailState_(st);
   return true;
+}
+
+/** 16:00（當日截止時間）：庫存登記完成確認信，今天最後一封 */
+function dayEndMail_(today) {
+  var ss = SpreadsheetApp.getActive();
+  var batches = [];
+  var bh = ss.getSheetByName(SHEET.BATCHES);
+  if (bh && bh.getLastRow() > 1) {
+    bh.getRange(2, 1, bh.getLastRow() - 1, 7).getValues().forEach(function (r) {
+      if (isDate_(r[1]) && fmtDate_(r[1]) === today) batches.push(r);
+    });
+  }
+  var ledger = readDayLedger_(today);
+  var pending = pendingConfirmList_().length;
+  var left = 0;
+  readOrders_().rows.forEach(function (r) { if (r.status === '待出貨' && r.shipDate && r.shipDate <= today) left++; });
+  var html = '<p>今天（' + today + '）的出貨單與庫存登記結果：</p>';
+  if (!batches.length) html += '<p>今天沒有產生出貨單，庫存管理沒有新增出庫。</p>';
+  else html += '<table border="1" cellpadding="4" style="border-collapse:collapse"><tr><th>時間</th><th>批次</th><th>店家數</th><th>單據編號</th></tr>' +
+    batches.map(function (r) { return '<tr><td>' + Utilities.formatDate(r[1], TZ, 'HH:mm') + '</td><td>' + esc_(r[2] + ' ' + r[0]) + '</td><td>' + esc_(r[3]) + '</td><td>' + esc_(r[4]) + '</td></tr>'; }).join('') + '</table>';
+  if (ledger.length) html += '<h3>庫存管理登記</h3>' + ledger.join('');
+  var warn = ledger.some(function (h) { return /⚠/.test(h); });
+  if (left) html += '<p>⚠ 還有 <b>' + left + '</b> 筆今天（含之前）要出、但沒有產單的訂單，所以沒有登記庫存，請到工作台「補單」確認。</p>';
+  if (pending) html += '<p>⚠ 還有 <b>' + pending + '</b> 筆待確認訂單沒處理。</p>';
+  var notes = readDayNotes_(today);
+  if (notes.length) html += '<h3>其他通知</h3><ul>' + notes.map(function (n) { return '<li>' + n + '</li>'; }).join('') + '</ul>';
+  var non = nonOrdersSince_(today, 0);
+  if (non.length) html += '<h3>今天判斷為「不是訂單」的訊息</h3><p>請掃一眼，有漏判的再補單：</p><ul>' + non.map(function (t) { return '<li>' + esc_(t) + '</li>'; }).join('') + '</ul>';
+  html += '<p><a href="' + ss.getUrl() + '">開啟華暉出貨自動化</a></p>';
+  var subj = '【出貨】' + today.slice(5).replace('-', '/') + ' ' + (warn || left ? '庫存登記（有項目需要確認）' : batches.length ? '庫存登記完成' : '今天沒有產單');
+  return notifyQuiet_(subj, html, []);
+}
+
+/** 每個批次寫入庫存管理的結果（16:00 的信用） */
+function addDayLedger_(html) {
+  var props = PropertiesService.getScriptProperties();
+  var today = fmtDate_(new Date());
+  var n = {};
+  try { n = JSON.parse(props.getProperty('dayLedger') || '{}'); } catch (e) { n = {}; }
+  if (n.date !== today) n = { date: today, items: [] };
+  n.items.push(html);
+  props.setProperty('dayLedger', JSON.stringify(n).slice(0, 8500));
+}
+function readDayLedger_(today) {
+  try { var n = JSON.parse(PropertiesService.getScriptProperties().getProperty('dayLedger') || '{}'); return n.date === today ? n.items : []; } catch (e) { return []; }
 }
 
 function pendingConfirmList_() {
@@ -826,7 +902,7 @@ function pendingConfirmList_() {
     sh.getRange(2, 1, sh.getLastRow() - 1, ORDER_HEADERS.length).getValues().forEach(function (r) {
       if (r[COL['狀態']] !== '待確認') return;
       var d = r[COL['出貨日']], ds = isDate_(d) ? fmtDate_(d) : Core.normalizeDate(d);
-      list.push([name, r[COL['店家']] || '（未綁定）', r[COL['型號']], r[COL['數量']], r[COL['系統訊息']], ds ? ds.slice(5).replace('-', '/') : '']);
+      list.push([name, r[COL['店家']] || '（未綁定）', r[COL['型號']], r[COL['數量']], r[COL['系統訊息']], ds ? ds.slice(5).replace('-', '/') : '', String(r[COL['訂單ID']])]);
     });
   });
   return list;
@@ -843,21 +919,6 @@ function nonOrdersSince_(today, since) {
     }
   });
   return out;
-}
-
-/** 今天與下個出貨日的待出貨：讓客服對照自己在 LINE 答應客戶的日期 */
-function shipSoonList_(today) {
-  var next = Core.nextShippingDay(today, readHolidays_(), truthy_(readConfig_()['週六出貨']));
-  var rows = [];
-  var osh = SpreadsheetApp.getActive().getSheetByName(SHEET.ORDERS);
-  if (osh && osh.getLastRow() > 1) {
-    osh.getRange(2, 1, osh.getLastRow() - 1, ORDER_HEADERS.length).getValues().forEach(function (r) {
-      if (r[COL['狀態']] !== '待出貨') return;
-      var d = r[COL['出貨日']], ds = isDate_(d) ? fmtDate_(d) : Core.normalizeDate(d);
-      if (ds && ds <= next) rows.push([ds <= today ? '今天' : ds.slice(5).replace('-', '/'), r[COL['店家']], r[COL['型號']], r[COL['數量']], r[COL['附註']]]);
-    });
-  }
-  return { next: next, rows: rows };
 }
 
 /* ───────────── Claude 判讀 ───────────── */

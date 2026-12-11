@@ -110,8 +110,7 @@ function createMonthBlock_(all, month) {
     }
   }
   var created = { month: month, titleRow: start, headerRow: start + 1, firstRow: firstData, subtotalRow: start + height - 1, sheet: sh, cols: c };
-  notifyQuiet_('【出貨】已在主檔建立「' + title + '」', '<p>收到 ' + month + ' 月的第一筆回收，主檔還沒有當月的回收統計，系統已照上個月的格式在「' +
-    esc_(sh.getName()) + '」第 ' + start + ' 列建立新表，請確認。</p>', []);
+  dayNote_('收到 ' + month + ' 月的第一筆回收，已照上個月的格式在主檔「' + esc_(sh.getName()) + '」第 ' + start + ' 列建立「' + esc_(title) + '」，請確認');
   return created;
 }
 

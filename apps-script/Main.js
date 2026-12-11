@@ -34,7 +34,7 @@ var CONFIG_DEFAULTS = [
   ['單據編號月份', '', '例：2026-11（系統自動維護）'],
   ['單據編號最後流水號', 0, '本月已用到的最後號碼；手打出貨單時也請改這裡，避免撞號'],
   ['主批次時間', '10:00', ''],
-  ['當日截止時間', '16:00', '截止後不再詢問補單'],
+  ['當日截止時間', '16:00', '這個時間寄「庫存登記完成」確認信，之後不再寄信，等隔天主批次'],
   ['週六出貨', false, ''],
   ['歷史一致自動判定', true, '只寫「小電池／備用電池／電池×N」時，這家店最近 3 筆小電池訂單都是同一型號就直接判定；「老樣子」「同上次」「10+1」一律待確認；取消勾選＝全部待確認'],
   ['自動國定假日', true, '自動排除國定假日與補假（人事行政總處辦公日曆）；「假日」工作表只要填公司額外休假'],
@@ -59,8 +59,6 @@ var CONFIG_DEFAULTS = [
   ['合併等待分鐘', 10, '客戶停止傳訊幾分鐘後，把連續訊息合併成一段處理'],
   ['強制合併時間', '15:50', '這個時間到當日截止之間，不等待、直接處理所有訊息'],
   ['接近截止提醒分鐘', 30, '截止前幾分鐘內下的單標成待確認'],
-  ['確認郵件開始時間', '12:00', '從這個時間起每小時檢查一次：有待確認或待補單才寄信'],
-  ['確認郵件結束時間', '16:00', '最後一次寄確認郵件的時間（含）'],
   ['記錄回收', true, '「XX回收電力盒*N」寫入主檔「N月電力盒回收統計」（日期、客戶、數量）；備註「折貨款」且未打勾的，下次產單自動折抵'],
   ['自動寫入庫存管理', true, '產單後把出庫（含 10+1 特贈）接在主檔「庫存管理」最後面，建檔人員為「系統」；不會修改既有資料'],
   ['新客戶價格組合', 'A', '新客戶建檔草稿的預設價格組合'],
@@ -112,7 +110,7 @@ function menuHelp() {
     '<ol>' +
     '<li><b>照常回 LINE。</b>系統每 5 分鐘自動把訂單整理進「出貨清單」。</li>' +
     '<li><b>10:00</b> 自動產生出貨單／貨運單 PDF 並寄 Email → 列印、出貨。</li>' +
-    '<li><b>12:00 起每小時</b>，有需要確認的才會收到 Email：<ul>' +
+    '<li><b>10:00 之後每小時</b>，有<b>新的</b>需要確認或補單才會收到 Email（通知過的不會重複）：<ul>' +
     '<li>「出貨清單」黃色＝<b>待確認</b>：核對店家、型號、數量（都可下拉選），沒問題就勾最右邊「確認」。</li>' +
     '<li>問要不要<b>補單</b>：需要就按選單「補印今天的出貨單」。</li></ul></li>' +
     '<li><b>LINE帳號對照</b>：新的 LINE 帳號下單時，系統用 LINE 名稱比對廠商清冊的聯絡人，先填好店家；' +
@@ -129,7 +127,7 @@ function menuHelp() {
 function menuMainBatch() { showResult_(runBatch_('主批次', { manual: true })); }
 function menuSupplement() { showResult_(runBatch_('補單', { manual: true })); }
 
-/** 每 5 分鐘：處理 LINE 訊息；10:00 主批次；12:00 起每小時有待確認或待補單才寄確認郵件 */
+/** 每 5 分鐘：處理 LINE 訊息；10:00 主批次（寄產單信）；之後每小時有新的待處理才寄；16:00 寄庫存登記完成 */
 function tick() {
   var cfg = readConfig_();
   var now = new Date();
@@ -143,13 +141,18 @@ function tick() {
     props.setProperty('archiveDone', today);
     try { archiveLog_(30); } catch (err) { console.error('封存失敗', err); }
   }
-  // 12:00 起每小時一次：有待確認或待補單才寄信（主批次那一輪先產單，下一次 tick 再檢查）
+  // 主動寄信只有三種：10:00 產單信（主批次）→ 之後每小時，有「新的」需要處理才寄 → 16:00 庫存登記完成，之後等隔天
+  var mainDone = props.getProperty('mainDone') === today;
+  var cutoff = cfg['當日截止時間'] || '16:00';
+  if (mainDone && hm >= cutoff && props.getProperty('dayEndDone') !== today) {
+    props.setProperty('dayEndDone', today);
+    try { dayEndMail_(today); } catch (err) { console.error('16:00 確認信失敗', err); }
+    return;
+  }
   var slot = today + '|' + hm.slice(0, 2);
-  var mailStart = cfg['確認郵件開始時間'] || '12:00', mailEnd = cfg['確認郵件結束時間'] || '16:00';
-  if (hm >= mailStart && hm.slice(0, 2) <= mailEnd.slice(0, 2) && props.getProperty('confirmSlot') !== slot &&
-      !(hm >= cfg['主批次時間'] && props.getProperty('mainDone') !== today)) {
+  if (mainDone && hm.slice(0, 2) > String(cfg['主批次時間']).slice(0, 2) && hm < cutoff && props.getProperty('confirmSlot') !== slot) {
     props.setProperty('confirmSlot', slot);
-    try { hourlyConfirmMail_(today, hm, props, hm.slice(0, 2) === mailEnd.slice(0, 2)); } catch (err) { console.error('確認郵件失敗', err); }
+    try { hourlyConfirmMail_(today, hm); } catch (err) { console.error('每小時確認信失敗', err); }
   }
   if (hm >= cfg['主批次時間'] && props.getProperty('mainDone') !== today) {
     // 先標記，失敗時只寄一次失敗通知，不會每 5 分鐘重試；可用選單手動重跑
@@ -263,6 +266,7 @@ function runBatch_(type, opts) {
     }
     // 工作台「一鍵列印」不寄信（PDF 直接開啟）；排程與其他入口照常寄出
     // 單已經產好了：寄信失敗不能讓整批算失敗（否則會以為沒產單又重產），只回報原因
+    addDayLedger_('<p><b>' + type + ' ' + batchId + '</b>（' + built.groups.length + ' 家店）：</p>' + (ledgerNote || '<p>沒有設定自動寫入庫存管理。</p>'));
     var mailError = '';
     try {
       if (!opts.noMail) notify_('【出貨】' + today + ' ' + type + ' ' + batchId + '：' + built.groups.length + ' 家店',
@@ -503,21 +507,6 @@ function exportBlob_(ssId, format, params) {
   var res = UrlFetchApp.fetch(url, { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
   if (res.getResponseCode() !== 200) throw new Error('匯出 ' + format + ' 失敗：HTTP ' + res.getResponseCode());
   return res.getBlob();
-}
-
-/** 主批次後、截止前：今天要出、還沒產單的訂單 → 確認郵件中的「是否補單」段落；沒有就回傳 null */
-function supplementSection_(today) {
-  var cfg = readConfig_();
-  var built = Core.buildGroups(readOrders_().rows, {
-    today: today, vendors: readVendorNames_(), products: readProducts_(), eligible: splitList_(cfg['10+1適用型號']), giftExcept: Core.parseGiftExcept(cfg['10+1例外'])
-  });
-  if (!built.groups.length && !built.errors.length) return null;
-  var url = SpreadsheetApp.getActive().getUrl();
-  var html = '<p>📮 主批次之後，有以下今天出貨的訂單還沒產單：</p>' + groupsTable_(built.groups) + errorsHtml_(built.errors) +
-    '<p><b>是否需要補單？</b></p><ul>' +
-    '<li>需要：打開 <a href="' + url + '">華暉出貨自動化</a> →「設定」工作表 → 勾選「' + SUPPLEMENT_KEY + '」（手機也可以），或用選單「華暉出貨 → 產生補單」。</li>' +
-    '<li>只有一單、要直接手打：把該列「狀態」改成「已手打」，並更新「單據編號最後流水號」。</li></ul>';
-  return { count: built.groups.length, html: html };
 }
 
 /* ───────────── 讀寫工作表 ───────────── */
@@ -939,7 +928,7 @@ function setupCore_() {
   });
 
   var cfg = ensureSheet_(SHEET.CONFIG, ['項目', '值', '說明']);
-  var obsolete = ['輸出Excel', 'Excel字型', '輸出PDF', '待確認提醒時間', '出貨單第一聯列', '出貨單第二聯列', '列印欄數', '出貨單PDF參數', '貨運單PDF參數', '出貨單列印設定', '貨運單列印設定', 'PDF字型', '出貨單字型', '貨運單字型'];
+  var obsolete = ['確認郵件開始時間', '確認郵件結束時間', '輸出Excel', 'Excel字型', '輸出PDF', '待確認提醒時間', '出貨單第一聯列', '出貨單第二聯列', '列印欄數', '出貨單PDF參數', '貨運單PDF參數', '出貨單列印設定', '貨運單列印設定', 'PDF字型', '出貨單字型', '貨運單字型'];
   // 舊版預設的貨運單欄數 10 改為 9（A～I）
   for (var rj = 2; rj <= cfg.getLastRow(); rj++) {
     if (cfg.getRange(rj, 1).getValue() === '貨運單列印欄數' && Number(cfg.getRange(rj, 2).getValue()) === 10) cfg.getRange(rj, 2, 1, 2).setValues([[9, 'A～I 欄']]);
