@@ -179,10 +179,14 @@ function buildOverview_() {
   };
   var c = function (h) { return 'Col' + (COL[h] + 1); };
   q(10, '待確認清單', '=IFERROR(QUERY({' + O + 'A2:Z},"select ' + [c('店家'), c('型號'), c('數量'), c('出貨日'), c('附註'), c('系統訊息')].join(',') +
-    ' where ' + c('狀態') + '=\'待確認\' label ' + c('店家') + ' \'店家\',' + c('型號') + ' \'型號\',' + c('數量') + ' \'數量\',' + c('出貨日') + ' \'出貨日\',' + c('附註') + ' \'附註\',' + c('系統訊息') + ' \'原因／原文\'",0),"（沒有待確認）")');
-  q(30, '等待確認店家的 LINE 帳號（到「LINE帳號對照」核對店家後勾「確認店家」）', '=IFERROR(QUERY({' + B + 'A2:I},"select Col2, Col3, Col8 where Col1 is not null and (Col9 is null or Col9 = false) and (Col7 is null or Col7 = false) label Col2 \'LINE名稱\', Col3 \'店家（系統建議）\', Col8 \'最近訊息\'",0),"（全部已確認）")');
+    ' where ' + c('狀態') + '=\'待確認\' limit 17 label ' + c('店家') + ' \'店家\',' + c('型號') + ' \'型號\',' + c('數量') + ' \'數量\',' + c('出貨日') + ' \'出貨日\',' + c('附註') + ' \'附註\',' + c('系統訊息') + ' \'原因／原文\'",0),"（沒有待確認）")');
+  q(30, '等待確認店家的 LINE 帳號（到「LINE帳號對照」核對店家後勾「確認店家」）', '=IFERROR(QUERY({' + B + 'A2:I},"select Col2, Col3, Col8 where Col1 is not null and (Col9 is null or Col9 = false) and (Col7 is null or Col7 = false) limit 9 label Col2 \'LINE名稱\', Col3 \'店家（系統建議）\', Col8 \'最近訊息\'",0),"（全部已確認）")');
   q(42, '最近 5 次產單', '=IFERROR(QUERY(SORT({' + R + 'A2:J},2,FALSE),"select Col1, Col3, Col4, Col6, Col7 where Col1 is not null limit 5 label Col1 \'批次\', Col3 \'類型\', Col4 \'店家數\', Col6 \'出貨單PDF\', Col7 \'貨運單PDF\'",0),"（尚未產單）")');
   sh.getRange('A11:G28').setWrap(true).setVerticalAlignment('top');
+  // 清單最多顯示幾列，超過會撞到下一區塊變成 #REF!；出貨日顯示成日期（不然會是 46367 這種數字）
+  sh.getRange('D12:D29').setNumberFormat('yyyy/mm/dd');
+  sh.getRange(29, 1).setValue('').setNote('待確認超過 17 筆時只顯示前 17 筆，完整清單請看工作台「確認訂單」');
+  sh.getRange(41, 1).setNote('等待確認店家超過 9 個時只顯示前 9 個，完整清單請看工作台「確認店家」');
   sh.setTabColor('#1f4e9c');
 }
 

@@ -78,6 +78,34 @@ function buildLabelPdf_(stores, today, cfg) {
  */
 function wbPrintJob(p) {
   p = p || {};
+  // 同一次按鍵只做一次：Google 偶爾會把執行很久的呼叫再送一次，第二次會看到「都印過了」而把真正的結果蓋掉
+  // → 用工作台給的 job 編號排隊；第二次等第一次做完，直接回傳第一次的結果
+  if (!p.job) return wbPrintJobRun_(p);
+  var cache = CacheService.getUserCache(), key = 'printjob:' + p.job;
+  var ulock = LockService.getUserLock();
+  if (!ulock.tryLock(300000)) throw new Error('系統正在處理上一個列印，請稍後再按一次');
+  try {
+    var done = cache.get(key);
+    if (done) return wbJobResult_(JSON.parse(done));
+    var res = wbPrintJobRun_(p);
+    var keep = { message: res.message, stores: res.stores, urls: res.urls, ids: res.ids, kinds: res.kinds, mode: p.mode };
+    try { cache.put(key, JSON.stringify(keep), 21600); } catch (e) { console.error(e); }
+    return res;
+  } finally {
+    ulock.releaseLock();
+  }
+}
+/** 重送的呼叫：用第一次記下的檔案重新組回結果 */
+function wbJobResult_(k) {
+  var res = { message: k.message, stores: k.stores, urls: k.urls };
+  if (k.mode !== 'mail') res.files = k.ids.map(function (id, i) {
+    var f = DriveApp.getFileById(id);
+    return { kind: k.kinds[i], name: f.getName(), b64: Utilities.base64Encode(f.getBlob().getBytes()) };
+  });
+  return res;
+}
+
+function wbPrintJobRun_(p) {
   var today = fmtDate_(new Date()), pre = '';
   if (p.produce) {
     var r0 = runBatch_('補單', { manual: true, noMail: true });
@@ -109,7 +137,8 @@ function wbPrintJob(p) {
     });
     var label = kinds.length > 1 ? '出貨單、貨運單' : kinds[0] === 'lbl' ? '貨運單' : '出貨單';
     if (!files.length) throw new Error(pre + (pre ? '所以' : '') + '今天沒有還沒列印的' + label);
-    var res = { stores: stores, urls: files.map(function (f) { return f.file.getUrl(); }) };
+    var res = { stores: stores, urls: files.map(function (f) { return f.file.getUrl(); }),
+      ids: files.map(function (f) { return f.file.getId(); }), kinds: files.map(function (f) { return f.kind; }) };
     if (p.mode === 'mail') {
       notify_('【出貨】' + today + ' 請列印' + label + '：' + stores.length + ' 家店',
         '<p>今天還沒列印的' + label + '（' + stores.length + ' 家）：' + stores.map(esc_).join('、') + '</p>' +

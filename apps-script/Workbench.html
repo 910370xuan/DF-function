@@ -523,7 +523,7 @@ function printJob(kind, mode) {
     if (reprintLast) { var k = kind === 'lbl' ? 'lbl' : 'inv'; mask('讀取 PDF 中…'); return call('wbBatchPdf', { url: b[k] }).then(function (r) { return printFiles(r.files); }).catch(function (e) { mask(); toast(e, true); }); }
     BUSY++;
     mask(n ? '產單中，約需 20～40 秒…' : '讀取' + label + '中…');
-    call('wbPrintJob', { kind: kind, mode: mode, produce: n > 0 }).then(function (r) {
+    call('wbPrintJob', { kind: kind, mode: mode, produce: n > 0, job: Date.now() + '-' + Math.random().toString(36).slice(2, 8) }).then(function (r) {
       BUSY--;
       PRINTED = { kind: kind, mode: mode, r: r };
       if (mode === 'mail') { mask(); toast(r.message); refresh(); return; }
