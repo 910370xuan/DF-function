@@ -1,6 +1,6 @@
 /* 華暉出貨自動化：請整份貼進 Apps Script 的 Code.gs（取代原本內容）。由 scripts/bundle.js 產生，請勿手改。 */
 
-var APP_VERSION = '2026-12-11 05:08';
+var APP_VERSION = '2026-12-11 05:18';
 
 /**
  * 純邏輯（不呼叫任何 Google 服務），Apps Script 與 Node 測試共用。
@@ -965,7 +965,7 @@ var PARSE_HEADERS = ['訊息（貼上客戶訊息）', '店家（可空白）', 
 var ORDER_HEADERS = ['訂單ID', '收單時間', '出貨日', '店家', '型號', '數量', '8pin數', '附註', '狀態', '批次', '單據編號', '來源', '系統訊息', '折讓金額', '已收金額', '確認', '價格組合'];
 var COL = {}; ORDER_HEADERS.forEach(function (h, i) { COL[h] = i; });
 var STATUSES = ['待出貨', '待確認', '建議', '已產單', '已手打', '暫緩', '取消', '已出貨'];
-var BATCH_HEADERS = ['批次ID', '產生時間', '類型', '店家數', '單據編號', '出貨單PDF', '貨運單PDF', '出貨單Excel', '執行者', '貨運單Excel'];
+var BATCH_HEADERS = ['批次ID', '產生時間', '類型', '店家數', '單據編號', '出貨單PDF', '貨運單PDF', '出貨單Excel', '執行者', '貨運單Excel', '耗時'];
 var TZ = 'Asia/Taipei';
 var SUPPLEMENT_KEY = '產生補單（勾選執行）';
 
@@ -1141,9 +1141,14 @@ function runBatch_(type, opts) {
   var ss = SpreadsheetApp.getActive();
   var tmpSheets = [];
   OUTPUT_TMP_ = [];
+  var t0 = Date.now(), tl = t0, laps = [];
+  var lap = function (n) { var x = Date.now(); laps.push(n + ' ' + ((x - tl) / 1000).toFixed(1)); tl = x; };
   try {
     var cfg = readConfig_();
-    if (cfg['主檔試算表ID']) syncVendors();
+    // 廠商清冊 30 分鐘內同步過就不再同步（新客戶建檔時會立刻同步）
+    var props = PropertiesService.getScriptProperties();
+    if (cfg['主檔試算表ID'] && Date.now() - Number(props.getProperty('vendorSyncAt') || 0) > 30 * 60000) syncVendors();
+    lap('同步廠商');
     var today = fmtDate_(new Date());
     var orders = readOrders_();
     var built = Core.buildGroups(orders.rows, {
@@ -1170,6 +1175,7 @@ function runBatch_(type, opts) {
     built.groups.forEach(function (g) { g.reprint = g.rowIds.every(function (id) { return byId[id] && byId[id].batch; }); });
     var fresh = built.groups.filter(function (g) { return !g.reprint; });
     var recycleNote = truthy_(cfg['記錄回收']) && mainIds_()[0] ? applyRecycleCredits_(fresh) : '';
+    lap('讀取回收');
     var batchId = Core.nextBatchId(today, readBatchIds_());
     var state = { month: String(cfg['單據編號月份'] || ''), last: Number(cfg['單據編號最後流水號']) || 0 };
     built.groups.forEach(function (g) {
@@ -1180,13 +1186,18 @@ function runBatch_(type, opts) {
     var base = cfg['輸出資料夾ID'] ? DriveApp.getFolderById(cfg['輸出資料夾ID']) : DriveApp.getRootFolder();
     var folder = subfolder_(base, today.slice(0, 7)); // 每月一個資料夾，例如 2026-11
     var invSS = buildInvoices_(ss, built.groups, today, cfg, tmpSheets);
+    lap('出貨單 ' + built.groups.length + ' 家');
     var lblSS = buildLabels_(ss, built.groups.map(function (g) { return g.store; }), cfg, tmpSheets);
+    lap('貨運單');
 
     var name = batchId + '_' + type;
     var invParams = printParams_(mustSheet_(SHEET.INVOICE), Number(cfg['出貨單列印欄數']) || 9, cfg['出貨單縮放比例'], cfg);
     var lblParams = printParams_(mustSheet_(SHEET.LABEL), Number(cfg['貨運單列印欄數']) || 9, cfg['貨運單縮放比例'], cfg);
-    var invPdf = folder.createFile(exportBlob_(invSS.getId(), 'pdf', invParams).setName('出貨單_' + name + '.pdf'));
-    var lblPdf = folder.createFile(exportBlob_(lblSS.getId(), 'pdf', lblParams).setName('貨運單_' + name + '.pdf'));
+    // 兩份 PDF 同時匯出
+    var blobs = exportPdfs_([[invSS.getId(), invParams], [lblSS.getId(), lblParams]]);
+    var invPdf = folder.createFile(blobs[0].setName('出貨單_' + name + '.pdf'));
+    var lblPdf = folder.createFile(blobs[1].setName('貨運單_' + name + '.pdf'));
+    lap('匯出PDF');
     var url = function (f) { return f ? f.getUrl() : ''; };
     var attachments = [invPdf, lblPdf].map(function (f) { return f.getBlob(); });
 
@@ -1198,8 +1209,9 @@ function runBatch_(type, opts) {
       batchId, new Date(), type, built.groups.length,
       built.groups.map(function (g) { return g.orderNo; }).join(', '),
       url(invPdf), url(lblPdf), '',
-      Session.getEffectiveUser().getEmail(), ''
+      Session.getEffectiveUser().getEmail(), '', ''
     ]);
+    var batchRow = ss.getSheetByName(SHEET.BATCHES).getLastRow();
 
     try { markRecycleUsed_(fresh, today); } catch (e) { recycleNote += '<p>⚠ 回收統計備註註明失敗，請手動註明已折抵：' + esc_(e && e.message || e) + '</p>'; }
     var ledgerNote = recycleNote;
@@ -1213,6 +1225,7 @@ function runBatch_(type, opts) {
     }
     // 工作台「一鍵列印」不寄信（PDF 直接開啟）；排程與其他入口照常寄出
     // 單已經產好了：寄信失敗不能讓整批算失敗（否則會以為沒產單又重產），只回報原因
+    lap('寫庫存管理');
     addDayLedger_('<p><b>' + type + ' ' + batchId + '</b>（' + built.groups.length + ' 家店）：</p>' + (ledgerNote || '<p>沒有設定自動寫入庫存管理。</p>'));
     var mailError = '';
     try {
@@ -1220,7 +1233,11 @@ function runBatch_(type, opts) {
         summaryHtml_(built, batchId, ss.getUrl()) + ledgerNote, attachments);
       else if (/⚠/.test(ledgerNote)) notify_('【出貨】' + today + ' ' + type + ' ' + batchId + '：主檔寫入結果', ledgerNote, []);
     } catch (e) { mailError = String(e && e.message || e); console.error(mailError); }
-    return { ok: true, batchId: batchId, inv: url(invPdf), lbl: url(lblPdf), mailError: mailError,
+    if (!opts.noMail) lap('寄信');
+    var perf = ((Date.now() - t0) / 1000).toFixed(1) + ' 秒：' + laps.join('、');
+    console.log(type + ' ' + batchId + ' 耗時 ' + perf);
+    try { ss.getSheetByName(SHEET.BATCHES).getRange(batchRow, BATCH_HEADERS.length).setValue(perf); } catch (e) { /* 只是紀錄 */ }
+    return { ok: true, perf: perf, batchId: batchId, inv: url(invPdf), lbl: url(lblPdf), mailError: mailError,
       message: type + ' ' + batchId + ' 完成：' + built.groups.length + ' 家店' +
         (mailError ? '；⚠ ' + mailError + '，PDF 可直接開啟列印' : opts.noMail ? '' : '，PDF 已寄到 ' + notifyTo_()) };
   } catch (err) {
@@ -1242,7 +1259,8 @@ function buildInvoices_(ss, groups, today, cfg, tmpSheets) {
   var page = Core.parseRowRange(cfg['出貨單列印列']);
   var lastCol = Number(cfg['出貨單列印欄數']) || 9;
   var lastRow = Math.max(page.end, 70);
-  var clearCells = splitList_(cfg['出貨單清空欄位']);
+  // 要清空的欄位：模板上有公式的不清（每家店都一樣，先判斷一次，不用每張單重讀）
+  var clearCells = splitList_(cfg['出貨單清空欄位']).filter(function (a) { return !tpl.getRange(a).getFormula(); });
   var dateText = today.replace(/-/g, '/'); // 以文字寫入，由試算表依自身時區解析成日期，不受腳本時區影響
 
   groups.forEach(function (g, i) {
@@ -1251,10 +1269,7 @@ function buildInvoices_(ss, groups, today, cfg, tmpSheets) {
     tmp.getRange('L3').setValue(dateText);
     tmp.getRange('M3').setValue(g.store);
     tmp.getRange('H5').setValue(g.orderNo);
-    clearCells.forEach(function (a) {
-      var c = tmp.getRange(a);
-      if (!c.getFormula()) c.clearContent(); // 清掉上一張單留下的手動輸入（例如折讓金額）
-    });
+    if (clearCells.length) tmp.getRangeList(clearCells).clearContent(); // 清掉上一張單留下的手動輸入（例如折讓金額）
     if (g.discount > 0) tmp.getRange('B17').setValue(g.discount);
     if (g.paid > 0) tmp.getRange('E17').setValue(g.paid);
     var cd = [], h = [];
@@ -1338,7 +1353,7 @@ function freezeAll_(sheet, page, lastCol) {
 
 /** 出庫紀錄接在主檔「庫存管理」最後一筆資料之後（只寫入空白列） */
 function appendLedger_(groups, today, batchId, cfg) {
-  var sh = SpreadsheetApp.openById(mainIds_()[0]).getSheetByName('庫存管理');
+  var sh = mainSS_().getSheetByName('庫存管理');
   if (!sh) throw new Error('主檔找不到「庫存管理」');
   var p = today.split('-').map(Number);
   var date = new Date(p[0], p[1] - 1, p[2]);
@@ -1446,6 +1461,21 @@ function printParams_(tplSheet, lastCol, pct, cfg) {
   if (left < 0 || right < 0) throw new Error('縮放 ' + pct + '% 時內容超出紙張，請調小縮放比例或水平微調');
   return 'size=A4&portrait=true&scale=2&top_margin=' + tb + '&bottom_margin=' + tb +
     '&left_margin=' + left.toFixed(3) + '&right_margin=' + right.toFixed(3) + '&horizontal_alignment=CENTER&vertical_alignment=TOP';
+}
+
+/** 多份 PDF 同時匯出（UrlFetchApp.fetchAll 平行送出） */
+function exportPdfs_(list) {
+  var token = ScriptApp.getOAuthToken();
+  var reqs = list.map(function (x) {
+    return { url: 'https://docs.google.com/spreadsheets/d/' + x[0] + '/export?format=pdf&gridlines=false&printtitle=false&sheetnames=false&pagenum=UNDEFINED&fzr=false&' + (x[1] || ''),
+      headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true };
+  });
+  return UrlFetchApp.fetchAll(reqs).map(function (res, i) {
+    if (res.getResponseCode() === 200) return res.getBlob();
+    // 同時匯出偶爾會被限流（429）：改成一份一份重試
+    Utilities.sleep(1500);
+    return exportBlob_(list[i][0], 'pdf', list[i][1]);
+  });
 }
 
 function exportBlob_(ssId, format, params) {
@@ -1656,11 +1686,20 @@ function mainIds_() {
   return String(readConfig_()['主檔試算表ID'] || '').split(/[,，\s]+/).map(function (x) { return x.trim(); }).filter(String);
 }
 
+/** 主檔只開一次（同一次執行內共用） */
+function mainSS_() {
+  return memo_('mainSS', function () {
+    var id = mainIds_()[0];
+    if (!id) throw new Error('請先在「設定」填入主檔試算表ID');
+    return SpreadsheetApp.openById(id);
+  });
+}
+
 function syncVendors() {
   delete MEMO.vendors; // 同步後重新讀取
   var id = mainIds_()[0];
   if (!id) throw new Error('請先在「設定」填入主檔試算表ID');
-  var src = SpreadsheetApp.openById(id).getSheetByName(SHEET.VENDORS);
+  var src = mainSS_().getSheetByName(SHEET.VENDORS);
   if (!src) throw new Error('主檔找不到「廠商清冊」工作表');
   var values = src.getRange(1, 1, src.getLastRow(), src.getLastColumn()).getValues();
   if (values.length < 2) throw new Error('主檔廠商清冊是空的，已停止同步（避免清掉這裡的資料）');
@@ -1672,6 +1711,8 @@ function syncVendors() {
   var oldRows = dst.getLastRow(), oldCols = dst.getLastColumn();
   if (oldRows > values.length) dst.getRange(values.length + 1, 1, oldRows - values.length, Math.max(oldCols, 1)).clearContent();
   if (oldCols > values[0].length) dst.getRange(1, values[0].length + 1, values.length, oldCols - values[0].length).clearContent();
+  delete MEMO.vendorRows;
+  PropertiesService.getScriptProperties().setProperty('vendorSyncAt', String(Date.now()));
 }
 
 /* ───────────── 訊息解析（第二階段的規則層，先提供測試用） ───────────── */
@@ -3356,10 +3397,16 @@ function formatNewCustomerSheet_(sh) {
 
 /** 主檔裡所有回收統計區塊 */
 function recycleBlocks_() {
-  var id = mainIds_()[0];
-  if (!id) throw new Error('請先在「設定」填入主檔試算表ID');
+  var main = mainSS_();
   var out = [];
-  SpreadsheetApp.openById(id).getSheets().forEach(function (sh) {
+  // 主檔工作表很多：記住回收統計在哪幾張，7 天內只看那幾張（新月份區塊會建在同一張的下方）
+  var props = PropertiesService.getScriptProperties(), cache = {};
+  try { cache = JSON.parse(props.getProperty('recycleSheets') || '{}'); } catch (e) { cache = {}; }
+  var fresh = cache.at && Date.now() - cache.at < 7 * 86400000 && cache.names && cache.names.length;
+  var sheets = fresh ? cache.names.map(function (n) { return main.getSheetByName(n); }).filter(Boolean) : main.getSheets();
+  if (fresh && sheets.length < cache.names.length) sheets = main.getSheets(); // 工作表改名或刪除：重新找
+  var found = {};
+  sheets.forEach(function (sh) {
     var n = Math.min(sh.getLastRow(), 600);
     if (n < 2) return;
     var colA = sh.getRange(1, 1, n, 1).getDisplayValues().map(function (r) { return r[0]; });
@@ -3368,9 +3415,12 @@ function recycleBlocks_() {
       var width = Math.max(sh.getLastColumn(), 10);
       b.sheet = sh;
       b.cols = Core.recycleColumns(sh.getRange(b.headerRow, 1, 1, width).getDisplayValues()[0]);
-      if (b.cols.store >= 0 && b.cols.qty >= 0) out.push(b);
+      if (b.cols.store >= 0 && b.cols.qty >= 0) { out.push(b); found[sh.getName()] = 1; }
     });
   });
+  if (fresh && !out.length) { props.deleteProperty('recycleSheets'); return recycleBlocks_(); } // 記住的那幾張找不到了：整本重新找
+  var names = Object.keys(found);
+  if (names.length && (!fresh || names.join() !== cache.names.join())) props.setProperty('recycleSheets', JSON.stringify({ at: fresh ? cache.at : Date.now(), names: names }));
   return out;
 }
 

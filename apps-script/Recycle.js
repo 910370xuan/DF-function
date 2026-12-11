@@ -7,10 +7,16 @@
 
 /** 主檔裡所有回收統計區塊 */
 function recycleBlocks_() {
-  var id = mainIds_()[0];
-  if (!id) throw new Error('請先在「設定」填入主檔試算表ID');
+  var main = mainSS_();
   var out = [];
-  SpreadsheetApp.openById(id).getSheets().forEach(function (sh) {
+  // 主檔工作表很多：記住回收統計在哪幾張，7 天內只看那幾張（新月份區塊會建在同一張的下方）
+  var props = PropertiesService.getScriptProperties(), cache = {};
+  try { cache = JSON.parse(props.getProperty('recycleSheets') || '{}'); } catch (e) { cache = {}; }
+  var fresh = cache.at && Date.now() - cache.at < 7 * 86400000 && cache.names && cache.names.length;
+  var sheets = fresh ? cache.names.map(function (n) { return main.getSheetByName(n); }).filter(Boolean) : main.getSheets();
+  if (fresh && sheets.length < cache.names.length) sheets = main.getSheets(); // 工作表改名或刪除：重新找
+  var found = {};
+  sheets.forEach(function (sh) {
     var n = Math.min(sh.getLastRow(), 600);
     if (n < 2) return;
     var colA = sh.getRange(1, 1, n, 1).getDisplayValues().map(function (r) { return r[0]; });
@@ -19,9 +25,12 @@ function recycleBlocks_() {
       var width = Math.max(sh.getLastColumn(), 10);
       b.sheet = sh;
       b.cols = Core.recycleColumns(sh.getRange(b.headerRow, 1, 1, width).getDisplayValues()[0]);
-      if (b.cols.store >= 0 && b.cols.qty >= 0) out.push(b);
+      if (b.cols.store >= 0 && b.cols.qty >= 0) { out.push(b); found[sh.getName()] = 1; }
     });
   });
+  if (fresh && !out.length) { props.deleteProperty('recycleSheets'); return recycleBlocks_(); } // 記住的那幾張找不到了：整本重新找
+  var names = Object.keys(found);
+  if (names.length && (!fresh || names.join() !== cache.names.join())) props.setProperty('recycleSheets', JSON.stringify({ at: fresh ? cache.at : Date.now(), names: names }));
   return out;
 }
 
