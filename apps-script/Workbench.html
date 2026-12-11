@@ -59,11 +59,11 @@ table.items td{padding:3px 6px}
 <body>
 <div class="app">
   <nav>
-    <button class="tab" data-t="orders"><span>📝 待確認訂單</span><span class="badge" id="n-orders">·</span></button>
-    <button class="tab" data-t="binds"><span>🏪 待確認店家</span><span class="badge" id="n-binds">·</span></button>
-    <button class="tab" data-t="custs"><span>🆕 新客戶</span><span class="badge" id="n-custs">·</span></button>
-    <button class="tab" data-t="sup"><span>🖨 補單</span><span class="badge" id="n-sup">·</span></button>
     <button class="tab" data-t="today"><span>📊 今日概況</span><span></span></button>
+    <button class="tab" data-t="binds"><span>🏪 確認店家</span><span class="badge" id="n-binds">·</span></button>
+    <button class="tab" data-t="custs"><span>🆕 新客戶</span><span class="badge" id="n-custs">·</span></button>
+    <button class="tab" data-t="orders"><span>📝 確認訂單</span><span class="badge" id="n-orders">·</span></button>
+    <button class="tab" data-t="sup"><span>🖨 補單</span><span class="badge" id="n-sup">·</span></button>
     <div class="foot">
       <button class="btn" style="width:100%;margin-bottom:6px" onclick="refresh(true)">🔄 重新整理</button>
       <button class="btn" style="width:100%" onclick="processLine(this)">📥 立刻整理 LINE 訊息</button>
@@ -75,9 +75,8 @@ table.items td{padding:3px 6px}
 <div id="toast"><span id="toast-msg"></span><button id="toast-btn" style="display:none"></button></div>
 <datalist id="dl-stores"></datalist>
 <script>
-var D = null, TAB = 'orders', BUSY = 0, TIMER = null, DIRTY = false;
+var D = null, TAB = 'today', BUSY = 0, TIMER = null, DIRTY = false;
 document.addEventListener('input', function () { DIRTY = true; });
-try { TAB = localStorage.getItem('wbTab') || 'orders'; } catch (e) {}
 
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
 function $(id) { return document.getElementById(id); }
@@ -373,18 +372,22 @@ function custNonDealer(i) {
 }
 
 /* ───── 補單 ───── */
-var LAST = null; // 剛產生的補單：PDF 連結
+var LAST = null; // 剛產生的補單：{ message, inv, lbl, batchId, mailed }
+function pdfButtons(b) {
+  return (b.inv ? '<a class="btn ok" target="_blank" href="' + esc(b.inv) + '">🖨 列印出貨單</a>' : '') +
+    (b.lbl ? '<a class="btn ok" target="_blank" href="' + esc(b.lbl) + '">🖨 列印貨運單</a>' : '');
+}
 function lastCard() {
   if (!LAST) return '';
-  return '<div class="card" style="border-color:var(--green);background:var(--green2)"><div class="who">✅ ' + esc(LAST.message) + '</div>' +
-    '<p class="meta" style="margin:6px 0">PDF 已寄到通知信箱，也可以直接開啟列印（列印時選「實際大小／100%」）：</p><div class="acts">' +
-    (LAST.inv ? '<a class="btn ok" target="_blank" href="' + esc(LAST.inv) + '">📄 開啟出貨單 PDF</a>' : '') +
-    (LAST.lbl ? '<a class="btn pri" target="_blank" href="' + esc(LAST.lbl) + '">📦 開啟貨運單 PDF</a>' : '') + '</div></div>';
+  return '<div class="card" id="lastcard" style="border-color:var(--green);background:var(--green2)"><div class="who">✅ ' + esc(LAST.message) + '</div>' +
+    '<p class="meta" style="margin:6px 0">PDF 會在新分頁開啟，按右上角印表機圖示列印（選「實際大小／100%」）。' + (LAST.mailed ? '已寄到通知信箱。' : '') + '</p>' +
+    '<div class="acts">' + pdfButtons(LAST) +
+    '<button class="btn pri" onclick="mailBatch(LAST.batchId, this)">' + (LAST.mailed ? '✉ 再寄一次' : '✉ 一鍵寄送到信箱') + '</button></div></div>';
 }
 
 function renderSup() {
   var s = D.supplement;
-  var h = head('補單', (D.mainDone || D.afterMain) ? '主批次之後確認、今天要出貨的訂單。按一下就產生出貨單、貨運單 PDF，寄到信箱，也可以在這裡直接開啟列印。'
+  var h = head('補單', (D.mainDone || D.afterMain) ? '主批次之後確認、今天要出貨的訂單。「一鍵列印」直接產單並開啟 PDF；「一鍵寄送」產單並把 PDF 寄到信箱。'
     : '今天的主批次還沒執行（設定的時間到了會自動產單）。下面是目前會被印出的訂單。');
   if (D.trial) h += '<p class="hint">試跑模式：「LINE試跑」的訂單不會出現在這裡，只有「出貨清單」的訂單會產單。</p>';
   var errs = s.errors.length ? '<div class="card"><div class="why">以下資料有誤，不會產單：\n' + esc(s.errors.join('\n')) + '</div></div>' : '';
@@ -392,17 +395,34 @@ function renderSup() {
   return h + lastCard() + errs + '<div class="card" id="supcard">' + s.groups.map(function (g) {
     return '<div style="margin-bottom:10px"><b>' + esc(g.store) + '</b><ul class="list">' + g.lines.map(function (l) { return '<li>' + esc(l) + '</li>'; }).join('') + '</ul></div>';
   }).join('') +
-    '<div class="acts"><button class="btn ok" onclick="supplement()">🖨 ' + (D.mainDone ? '產生補單並寄出 PDF' : '現在就產單並寄出 PDF') + '（' + s.groups.length + ' 家店）</button></div>' +
-    '<p class="meta">只有一單要直接手打：到出貨清單把狀態改成「已手打」。</p></div>';
+    '<div class="acts"><button class="btn ok" onclick="supplement(false)">🖨 一鍵列印（' + s.groups.length + ' 家店）</button>' +
+    '<button class="btn pri" onclick="supplement(true)">✉ 一鍵寄送到信箱</button></div>' +
+    '<p class="meta">兩個按鈕都會產生單據編號並把訂單改成「已產單」；之後仍可在上方再列印或寄送。只有一單要直接手打：到出貨清單把狀態改成「已手打」。</p></div>';
 }
 
-function supplement() {
-  if (!confirm('確定產生出貨單、貨運單 PDF 並寄到信箱？')) return;
+/** mail=false：產單後直接開啟出貨單 PDF；mail=true：產單並寄到信箱 */
+function supplement(mail) {
+  if (!confirm(mail ? '確定產生補單，並把 PDF 寄到信箱？' : '確定產生補單並開啟 PDF 列印？')) return;
+  // 先開空白分頁（瀏覽器只允許在按下按鈕的當下開新分頁），產好再導到 PDF
+  var w = mail ? null : window.open('', '_blank');
+  if (w) w.document.write('<p style="font-family:sans-serif">產生出貨單中，請稍候…</p>');
   var el = $('supcard');
   el.classList.add('busy');
   BUSY++;
-  call('wbSupplement').then(function (r) { BUSY--; LAST = r; toast(r.message); TAB = 'sup'; refresh(true); })
-    .catch(function (e) { BUSY--; cardErr(el, e); });
+  call('wbSupplement', { mail: mail }).then(function (r) {
+    BUSY--; LAST = r; LAST.mailed = mail;
+    if (w) { if (r.inv) w.location.href = r.inv; else w.close(); }
+    toast(r.message); TAB = 'sup'; refresh(true);
+  }).catch(function (e) { BUSY--; if (w) w.close(); cardErr(el, e); });
+}
+
+function mailBatch(batchId, btn) {
+  btn.disabled = true; btn.textContent = '寄送中…';
+  call('wbMailBatch', { batchId: batchId }).then(function (m) {
+    toast(m);
+    if (LAST && LAST.batchId === batchId) LAST.mailed = true;
+    btn.textContent = '✉ 已寄出';
+  }).catch(function (e) { toast(e, true); btn.disabled = false; btn.textContent = '✉ 一鍵寄送到信箱'; });
 }
 
 /* ───── 今日概況 ───── */
@@ -418,8 +438,7 @@ function renderToday() {
   else h += ov.batches.map(function (b) {
     return '<div class="row" style="padding:8px 0;border-bottom:1px solid var(--line)"><span>' + esc(b.time) + '</span><b>' + esc(b.type) + '</b>' +
       '<span class="meta">' + esc(b.stores) + ' 家店｜' + esc(b.nos) + '</span><span class="sp" style="flex:1"></span>' +
-      (b.inv ? '<a class="btn" target="_blank" href="' + esc(b.inv) + '">📄 出貨單 PDF</a>' : '') +
-      (b.lbl ? '<a class="btn" target="_blank" href="' + esc(b.lbl) + '">📦 貨運單 PDF</a>' : '') + '</div>';
+      pdfButtons(b) + '<button class="btn pri" onclick="mailBatch(\'' + esc(b.id) + '\', this)">✉ 寄送</button></div>';
   }).join('');
   return h + '</div>';
 }

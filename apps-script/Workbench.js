@@ -400,11 +400,31 @@ function wbCustomerNonDealer(p) {
 
 /* ───────────── 其他 ───────────── */
 
-/** 產生補單：PDF 寄到通知信箱，並回傳連結讓工作台直接開啟列印 */
-function wbSupplement() {
-  var res = runBatch_('補單', { manual: true });
+/** 產生補單：p.mail=true 寄到通知信箱；false 只產生 PDF，由工作台直接開啟列印 */
+function wbSupplement(p) {
+  var mail = !p || p.mail !== false;
+  var res = runBatch_('補單', { manual: true, noMail: !mail });
   if (res && res.ok === false) throw new Error(res.message);
   return { message: res && res.message ? res.message : '完成', inv: res && res.inv || '', lbl: res && res.lbl || '', batchId: res && res.batchId || '' };
+}
+
+/** 把已產生的批次 PDF（出貨單＋貨運單）寄到通知信箱 */
+function wbMailBatch(p) {
+  var bh = mustSheet_(SHEET.BATCHES);
+  var rows = bh.getLastRow() > 1 ? bh.getRange(2, 1, bh.getLastRow() - 1, 7).getValues() : [];
+  var r = null;
+  for (var i = rows.length - 1; i >= 0; i--) if (String(rows[i][0]) === String(p.batchId)) { r = rows[i]; break; }
+  if (!r) throw new Error('找不到批次 ' + p.batchId);
+  var files = [r[5], r[6]].map(wbFileId_).filter(String).map(function (id) { return DriveApp.getFileById(id).getBlob(); });
+  if (!files.length) throw new Error('這個批次沒有 PDF 檔');
+  notify_('【出貨】' + r[2] + ' ' + r[0] + '：' + r[3] + ' 家店（PDF）',
+    '<p>批次 ' + esc_(r[0]) + '（' + esc_(r[4]) + '），附件為出貨單與貨運單 PDF，列印時請選「實際大小／100%」。</p>', files);
+  return '已把 ' + r[0] + ' 的 PDF 寄到通知信箱';
+}
+
+function wbFileId_(url) {
+  var m = String(url || '').match(/\/d\/([\w-]{10,})|[?&]id=([\w-]{10,})/);
+  return m ? (m[1] || m[2]) : '';
 }
 
 function wbProcessLine() {

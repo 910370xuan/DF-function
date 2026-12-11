@@ -261,9 +261,11 @@ function runBatch_(type, opts) {
       }
       catch (e) { ledgerNote = '<p>⚠ 寫入庫存管理失敗，請手動登記：' + esc_(e && e.message || e) + '</p>'; }
     }
-    notify_('【出貨】' + today + ' ' + type + ' ' + batchId + '：' + built.groups.length + ' 家店',
+    // 工作台「一鍵列印」不寄信（PDF 直接開啟）；排程與其他入口照常寄出
+    if (!opts.noMail) notify_('【出貨】' + today + ' ' + type + ' ' + batchId + '：' + built.groups.length + ' 家店',
       summaryHtml_(built, batchId, ss.getUrl()) + ledgerNote, attachments);
-    return { ok: true, message: type + ' ' + batchId + ' 完成：' + built.groups.length + ' 家店，PDF 已寄到通知信箱', batchId: batchId, inv: url(invPdf), lbl: url(lblPdf) };
+    else if (ledgerNote) notify_('【出貨】' + today + ' ' + type + ' ' + batchId + '：主檔寫入結果', ledgerNote, []);
+    return { ok: true, message: type + ' ' + batchId + ' 完成：' + built.groups.length + ' 家店' + (opts.noMail ? '' : '，PDF 已寄到通知信箱'), batchId: batchId, inv: url(invPdf), lbl: url(lblPdf) };
   } catch (err) {
     notify_('【出貨】產單失敗', '<p>' + type + ' 產單失敗，訂單狀態與單據編號都沒有變更。</p><pre>' + esc_(err && err.stack || err) + '</pre>', []);
     throw err;

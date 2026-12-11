@@ -346,3 +346,20 @@ test('「小電池」標記為 GPB 系列，直流電力盒另列', () => {
   assert.strictEqual(Parser.parse('備用電池x3', { today: '2026-12-02' }).vague.small, true);
   assert.strictEqual(Parser.parse('幫我出10+1', { today: '2026-12-02' }).vague.small, false);
 });
+
+test('「+」後面接品項也要分開：直流電力盒4PIN*1+小電*3 不能漏掉小電', () => {
+  const r = Parser.parse('直流電力盒4PIN*1+小電*3 (最便宜的版本)\n備註下午收', { today: '2026-12-04' });
+  assert.deepStrictEqual(r.items.map(i => i.product + '*' + i.qty), ['DCB-6000*1']);
+  assert.deepStrictEqual(r.vague, { qty: 3, small: true });
+  assert.strictEqual(r.kind, 'unclear');
+  // 10+1 與「型號+型號」不受影響
+  assert.deepStrictEqual(Parser.parse('GPB-2000 10+1').items.map(i => i.qty), [10]);
+  assert.deepStrictEqual(Parser.parse('您好 我要gpb2000 4顆+DCB6000 1顆').items.map(i => i.product + '*' + i.qty), ['GPB-2000*4', 'DCB-6000*1']);
+});
+
+test('分開寫的多個沒型號數量不加總，夾帶詢問要人工確認', () => {
+  const r = Parser.parse('10顆備用電池\n4號怎麼賣\n3顆', { today: '2026-12-02' });
+  assert.strictEqual(r.vague.qty, 10);
+  assert.ok(r.reasons.some(x => /2 個沒寫型號的數量（10、3）/.test(x)));
+  assert.ok(r.reasons.some(x => /詢問「4號怎麼賣」/.test(x)));
+});

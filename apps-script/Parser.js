@@ -87,7 +87,7 @@ var Parser = (function () {
   }
 
   function isQuestion(line) {
-    return /[?？]|嗎|是不是|請問|有沒有|多少錢|價格/.test(line);
+    return /[?？]|嗎|是不是|請問|有沒有|多少錢|價格|怎麼賣|怎賣|怎麼算|多少/.test(line);
   }
 
   /**
@@ -115,18 +115,19 @@ var Parser = (function () {
     var noTool = NO_TOOL.test(raw);
     NO_TOOL.lastIndex = 0;
     raw = raw.replace(NO_TOOL, ' '); // 「不需工具」是備註，不是品項
-    var lines = raw.split(/[\n\r,，、；;。]+/).map(function (l) { return l.trim(); }).filter(String);
+    // 「直流電力盒4PIN*1+小電*3」：+ 後面接品項（不是 10+1 的數字）也當成分隔
+    var lines = raw.split(/[\n\r,，、；;。]+|\s*[+＋]\s*(?=[^\d\s+＋])/).map(function (l) { return l.trim(); }).filter(String);
     var items = [], reasons = [], notes = [];
-    var vagueQty = 0, vagueSmall = false, pendingDcb = false, mentioned = false, noQty = [];
+    var vagueQty = 0, vagueSmall = false, pendingDcb = false, mentioned = false, noQty = [], vagueList = [], asked = [];
 
     lines.forEach(function (line) {
-      if (isQuestion(line)) return; // 詢問句不算下單
+      if (isQuestion(line)) { if (/\d/.test(line) || findProducts(line, aliases).length) asked.push(line); return; } // 詢問句不算下單
       var hits = findProducts(line, aliases);
       if (hits.length) mentioned = true;
       if (!hits.length) {
         var vm = line.match(/(\d+)\s*\+\s*1/) || (VAGUE_WORDS.some(function (w) { return line.indexOf(w) >= 0; }) && line.match(new RegExp('(\\d+)\\s*' + UNIT))) ||
           line.match(/^\D{0,6}?(\d+)\s*(?:顆|個|組|台|付|副|片|入|盒|PCS)/);
-        if (vm) { vagueQty += Number(vm[1]); if (/小電|電池/.test(line)) vagueSmall = true; } // 「小電池／備用電池／電池」＝GPB 系列，不會是直流電力盒
+        if (vm) { vagueQty += Number(vm[1]); vagueList.push(Number(vm[1])); if (/小電|電池/.test(line)) vagueSmall = true; } // 「小電池／備用電池／電池」＝GPB 系列，不會是直流電力盒
         return;
       }
       // 同一行連續的 DCB 別名（例：4pin直流電力盒、4PIN 直流）視為同一個品項
@@ -166,7 +167,13 @@ var Parser = (function () {
     // 例：「出三顆備用電池、2000型」「GPB-2000A，10搭1」：型號和數量被標點分開
     // 只有一個型號沒數量、而別處剛好有一個沒型號的數量 → 配在一起
     noQty = unique(noQty);
-    if (noQty.length === 1 && vagueQty) {
+    // 分開寫的多個「沒型號的數量」（例：10顆備用電池…3顆）不一定是同一品項，不加總
+    if (vagueList.length > 1) {
+      reasons.push('有 ' + vagueList.length + ' 個沒寫型號的數量（' + vagueList.join('、') + '），無法判斷是不是同一品項，請確認');
+      vagueQty = vagueList[0];
+    }
+    if (asked.length && (items.length || vagueQty || noQty.length)) reasons.push('訊息裡有詢問「' + asked[0].slice(0, 20) + '」，請確認是否影響這筆訂單');
+    if (noQty.length === 1 && vagueQty && vagueList.length === 1) {
       items.push({ product: noQty[0], qty: vagueQty, pin8: 0 });
       vagueQty = 0;
       noQty = [];
