@@ -48,6 +48,7 @@ var CONFIG_DEFAULTS = [
   ['貨運單第二頁列', '42-84', ''],
   ['貨運單列印欄數', 9, 'A～I 欄'],
   ['出貨單縮放比例', 68, '%；與 Google 試算表列印的「依分頁符號自動調整（68%）」相同'],
+  ['合併出貨單與貨運單', '是', '是：出貨單和貨運單合成一個 PDF（先出貨單、後貨運單），列印按一次就好；兩者欄寬或縮放比例不同時會自動分成兩個檔'],
   ['貨運單縮放比例', 68, '%；貼紙對不準時微調，例如 67 或 69'],
   ['貨運單粗體', true, '貨運單文字全部加粗'],
   ['列印上下邊界', 0.75, '英吋；Google「標準」邊界＝上下 0.75'],
@@ -242,21 +243,29 @@ function runBatch_(type, opts) {
 
     var base = cfg['輸出資料夾ID'] ? DriveApp.getFolderById(cfg['輸出資料夾ID']) : DriveApp.getRootFolder();
     var folder = subfolder_(base, today.slice(0, 7)); // 每月一個資料夾，例如 2026-11
-    var invSS = buildInvoices_(ss, built.groups, today, cfg, tmpSheets);
-    lap('出貨單 ' + built.groups.length + ' 家');
-    var lblSS = buildLabels_(ss, built.groups.map(function (g) { return g.store; }), cfg, tmpSheets);
-    lap('貨運單');
-
     var name = batchId + '_' + type;
     var invParams = printParams_(mustSheet_(SHEET.INVOICE), Number(cfg['出貨單列印欄數']) || 9, cfg['出貨單縮放比例'], cfg);
     var lblParams = printParams_(mustSheet_(SHEET.LABEL), Number(cfg['貨運單列印欄數']) || 9, cfg['貨運單縮放比例'], cfg);
-    // 兩份 PDF 同時匯出
-    var blobs = exportPdfs_([[invSS.getId(), invParams], [lblSS.getId(), lblParams]]);
-    var invPdf = folder.createFile(blobs[0].setName('出貨單_' + name + '.pdf'));
-    var lblPdf = folder.createFile(blobs[1].setName('貨運單_' + name + '.pdf'));
+    // 出貨單與貨運單的寬度、縮放一樣時，放進同一份試算表一次匯出：一個 PDF（先出貨單、後貨運單），列印只要按一次
+    var mergeOn = !/^(否|FALSE|N|NO|0)$/i.test(String(cfg['合併出貨單與貨運單']).trim());
+    var merge = mergeOn && invParams === lblParams;
+    var mergeNote = mergeOn && !merge ? '（出貨單和貨運單的欄寬或縮放比例不同，分成兩個 PDF）' : '';
+    var invSS = buildInvoices_(ss, built.groups, today, cfg, tmpSheets);
+    lap('出貨單 ' + built.groups.length + ' 家');
+    var lblSS = buildLabels_(ss, built.groups.map(function (g) { return g.store; }), cfg, tmpSheets, merge ? invSS : null);
+    lap('貨運單');
+    var invPdf, lblPdf = null;
+    if (merge) {
+      invPdf = folder.createFile(exportBlob_(invSS.getId(), 'pdf', invParams).setName('出貨單+貨運單_' + name + '.pdf'));
+    } else {
+      // 兩份 PDF 同時匯出
+      var blobs = exportPdfs_([[invSS.getId(), invParams], [lblSS.getId(), lblParams]]);
+      invPdf = folder.createFile(blobs[0].setName('出貨單_' + name + '.pdf'));
+      lblPdf = folder.createFile(blobs[1].setName('貨運單_' + name + '.pdf'));
+    }
     lap('匯出PDF');
     var url = function (f) { return f ? f.getUrl() : ''; };
-    var attachments = [invPdf, lblPdf].map(function (f) { return f.getBlob(); });
+    var attachments = [invPdf, lblPdf].filter(Boolean).map(function (f) { return f.getBlob(); });
 
     // 全部成功才寫回：編號、訂單狀態、批次紀錄
     setConfig_('單據編號月份', state.month);
@@ -295,7 +304,7 @@ function runBatch_(type, opts) {
     console.log(type + ' ' + batchId + ' 耗時 ' + perf);
     try { ss.getSheetByName(SHEET.BATCHES).getRange(batchRow, BATCH_HEADERS.length).setValue(perf); } catch (e) { /* 只是紀錄 */ }
     return { ok: true, perf: perf, batchId: batchId, inv: url(invPdf), lbl: url(lblPdf), mailError: mailError,
-      message: type + ' ' + batchId + ' 完成：' + built.groups.length + ' 家店' +
+      message: type + ' ' + batchId + ' 完成：' + built.groups.length + ' 家店' + mergeNote +
         (mailError ? '；⚠ ' + mailError + '，PDF 可直接開啟列印' : opts.noMail ? '' : '，PDF 已寄到 ' + notifyTo_()) };
   } catch (err) {
     try { notify_('【出貨】產單失敗', '<p>' + type + ' 產單失敗，訂單狀態與單據編號都沒有變更。</p><pre>' + esc_(err && err.stack || err) + '</pre>', []); } catch (x) { console.error(x); }
@@ -354,9 +363,9 @@ function buildInvoices_(ss, groups, today, cfg, tmpSheets) {
 }
 
 /** 貨運單：每 6 家一張模板（L3:L8），每 3 家一頁 */
-function buildLabels_(ss, stores, cfg, tmpSheets) {
+function buildLabels_(ss, stores, cfg, tmpSheets, into) {
   var tpl = mustSheet_(SHEET.LABEL);
-  var out = newOutput_(ss, '貨運單_' + Date.now());
+  var out = into || newOutput_(ss, '貨運單_' + Date.now()); // into：接在出貨單後面（合併成一個 PDF）
   var pages = [Core.parseRowRange(cfg['貨運單第一頁列']), Core.parseRowRange(cfg['貨運單第二頁列'])];
   var lastRow = Math.max(pages[0].end, pages[1].end);
   var lastCol = Number(cfg['貨運單列印欄數']) || 9;

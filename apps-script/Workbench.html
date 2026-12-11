@@ -413,7 +413,7 @@ var LAST = null; // 剛產生的補單：{ message, inv, lbl, batchId, mailed }
 var PB = [];
 function pdfLinks(b) {
   var k = PB.push(b) - 1;
-  return (b.inv ? '<a target="_blank" href="' + esc(b.inv) + '">出貨單 PDF</a>' : '') + (b.inv && b.lbl ? '｜' : '') +
+  return (b.inv ? '<a target="_blank" href="' + esc(b.inv) + '">' + (b.lbl ? '出貨單 PDF' : '出貨單＋貨運單 PDF') + '</a>' : '') + (b.inv && b.lbl ? '｜' : '') +
     (b.lbl ? '<a target="_blank" href="' + esc(b.lbl) + '">貨運單 PDF</a>' : '') +
     ' <button class="btn sm" onclick="mailBatch(' + k + ')">' + (b.mailed ? '✉ 再寄一次' : '✉ 寄到信箱') + '</button>';
 }
