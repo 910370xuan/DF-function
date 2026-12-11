@@ -61,9 +61,7 @@ function wbWarm_() {
 /** 同一次讀取裡，出貨清單／LINE試跑只讀一次 */
 function wbSheetValues_(name) {
   return memo_('wbvals|' + name, function () {
-    var sh = SpreadsheetApp.getActive().getSheetByName(name);
-    if (!sh || sh.getLastRow() < 2) return [];
-    return sh.getRange(2, 1, sh.getLastRow() - 1, ORDER_HEADERS.length).getValues();
+    return sheetRows_(SpreadsheetApp.getActive().getSheetByName(name), ORDER_HEADERS.length);
   });
 }
 
@@ -73,11 +71,13 @@ function wbDateStr_(d) {
 }
 
 function wbBindNames_() {
-  var sh = SpreadsheetApp.getActive().getSheetByName(LINE_SHEET.BIND);
   var map = {};
-  if (!sh || sh.getLastRow() < 2) return map;
-  sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues().forEach(function (r) { if (r[0]) map[r[0]] = String(r[1]); });
+  wbBindRows_().forEach(function (r) { if (r[0]) map[r[0]] = String(r[1]); });
   return map;
+}
+
+function wbBindRows_() {
+  return memo_('wbbind', function () { return sheetRows_(SpreadsheetApp.getActive().getSheetByName(LINE_SHEET.BIND), BIND_OK); });
 }
 
 /** 待確認訂單：同一段 LINE 訊息的多個品項合成一張卡 */
@@ -116,17 +116,17 @@ function wbOrders_(names) {
 /** 還沒確認店家的 LINE 帳號（排除已勾非經銷） */
 function wbBindings_() {
   var ss = SpreadsheetApp.getActive();
-  var sh = ss.getSheetByName(LINE_SHEET.BIND);
-  if (!sh || sh.getLastRow() < 2) return [];
-  var rows = sh.getRange(2, 1, sh.getLastRow() - 1, BIND_OK).getValues();
+  var rows = wbBindRows_();
+  if (!rows.length) return [];
   var parked = {};
   var log = ss.getSheetByName(LINE_SHEET.LOG);
   // 訊息紀錄很大：只有在有待確認的帳號時才讀
   var open = rows.some(function (r) { return r[0] && r[BIND_OK - 1] !== true && r[6] !== true; });
-  if (open && log && log.getLastRow() > 1) {
+  var lastLog = open && log ? log.getLastRow() : 0;
+  if (lastLog > 1) {
     // 只看最近 1500 則（等待中的訊息都是最近的），不讀整張
-    var from = Math.max(2, log.getLastRow() - 1499);
-    log.getRange(from, 1, log.getLastRow() - from + 1, LOG_COL['狀態'] + 1).getValues().forEach(function (r) {
+    var from = Math.max(2, lastLog - 1499);
+    log.getRange(from, 1, lastLog - from + 1, LOG_COL['狀態'] + 1).getValues().forEach(function (r) {
       if (r[LOG_COL['狀態']] !== PARKED) return;
       var c = r[LOG_COL['對話ID（個人或群組）']];
       parked[c] = parked[c] || [];
@@ -151,10 +151,8 @@ function wbBindings_() {
 var WB_CUST_FIELDS = ['店名', '聯絡人', '送貨地址', '電話', '統編', '店家區域', '價格組合', '收款條件', '發票樣式'];
 
 function wbCustomers_() {
-  var sh = SpreadsheetApp.getActive().getSheetByName(NEW_SHEET);
-  if (!sh || sh.getLastRow() < 2) return [];
   var out = [];
-  sh.getRange(2, 1, sh.getLastRow() - 1, NEW_HEADERS.length).getValues().forEach(function (r, i) {
+  sheetRows_(SpreadsheetApp.getActive().getSheetByName(NEW_SHEET), NEW_HEADERS.length).forEach(function (r, i) {
     var st = String(r[NC['狀態']] || '');
     if (!r[NC['LINE對話ID']] || /^(已建檔|非經銷|已綁定)/.test(st)) return;
     var f = {};
@@ -165,9 +163,7 @@ function wbCustomers_() {
 }
 
 function wbPays_() {
-  var sh = SpreadsheetApp.getActive().getSheetByName(SHEET.VENDORS);
-  if (!sh || sh.getLastRow() < 2) return [];
-  return unique_(sh.getRange(2, 16, sh.getLastRow() - 1, 1).getValues().map(function (x) { return String(x[0]).trim(); })).filter(String);
+  return unique_(vendorRows_().map(function (x) { return String(x[15]).trim(); })).filter(String);
 }
 
 /** 今天要出、還沒產單的訂單（主批次後就是「補單」） */
@@ -187,13 +183,10 @@ function wbSupplementList_(today) {
 function wbOverview_(today) {
   var ss = SpreadsheetApp.getActive();
   var batches = [];
-  var bh = ss.getSheetByName(SHEET.BATCHES);
-  if (bh && bh.getLastRow() > 1) {
-    bh.getRange(2, 1, bh.getLastRow() - 1, 7).getValues().forEach(function (r) {
-      if (!isDate_(r[1]) || fmtDate_(r[1]) !== today) return;
-      batches.push({ id: String(r[0]), time: Utilities.formatDate(r[1], TZ, 'HH:mm'), type: String(r[2]), stores: r[3], nos: String(r[4]), inv: String(r[5]), lbl: String(r[6]) });
-    });
-  }
+  sheetRows_(ss.getSheetByName(SHEET.BATCHES), 7).forEach(function (r) {
+    if (!isDate_(r[1]) || fmtDate_(r[1]) !== today) return;
+    batches.push({ id: String(r[0]), time: Utilities.formatDate(r[1], TZ, 'HH:mm'), type: String(r[2]), stores: r[3], nos: String(r[4]), inv: String(r[5]), lbl: String(r[6]) });
+  });
   var counts = { ready: 0, done: 0 };
   wbSheetValues_(SHEET.ORDERS).forEach(function (r) {
     var ds = wbDateStr_(r[COL['出貨日']]);

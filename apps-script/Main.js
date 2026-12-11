@@ -528,8 +528,7 @@ function memo_(key, fn) {
 function readConfig_() { return memo_('cfg', readConfigRaw_); }
 
 function readConfigRaw_() {
-  var sh = mustSheet_(SHEET.CONFIG);
-  var vals = sh.getRange(2, 1, Math.max(sh.getLastRow() - 1, 1), 2).getValues();
+  var vals = sheetRows_(mustSheet_(SHEET.CONFIG), 2);
   var cfg = {};
   CONFIG_DEFAULTS.forEach(function (d) { cfg[d[0]] = d[1]; });
   vals.forEach(function (r) {
@@ -617,27 +616,29 @@ function markGenerated_(orders, groups, batchId) {
 function readVendorInfo_() { return memo_('vendors', readVendorInfoRaw_); }
 
 function readVendorInfoRaw_() {
-  var sh = mustSheet_(SHEET.VENDORS);
-  if (sh.getLastRow() < 2) return [];
-  return sh.getRange(2, 1, sh.getLastRow() - 1, 6).getValues()
+  return vendorRows_()
     .filter(function (r) { return String(r[0]).trim() !== '' && !isNaN(Number(r[0])) && String(r[2]).trim(); })
     .map(function (r) { return { no: Number(r[0]), name: String(r[2]).trim(), contact: String(r[3]).trim(), address: String(r[4]).trim(), phone: String(r[5]).trim() }; });
 }
+
+/** 廠商清冊整張（同一次執行只讀一次；工作台的收款條件也從這裡取） */
+function vendorRows_() { return memo_('vendorRows', function () { return sheetRows_(mustSheet_(SHEET.VENDORS), 16); }); }
 
 function readVendorNames_() {
   return readVendorInfo_().map(function (v) { return v.name; });
 }
 
+/** 出貨單 O3:P103（價格組合、型號）一次讀 */
+function invoiceLists_() { return memo_('invoiceOP', function () { return mustSheet_(SHEET.INVOICE).getRange('O3:P103').getValues(); }); }
+
 function readCombos_() {
-  return mustSheet_(SHEET.INVOICE).getRange('O3:O103').getValues()
-    .map(function (r) { return String(r[0]).trim(); }).filter(String);
+  return invoiceLists_().map(function (r) { return String(r[0]).trim(); }).filter(String);
 }
 
 function readProducts_() { return memo_('products', readProductsRaw_); }
 
 function readProductsRaw_() {
-  return mustSheet_(SHEET.INVOICE).getRange('P3:P103').getValues()
-    .map(function (r) { return String(r[0]).trim(); }).filter(String);
+  return invoiceLists_().map(function (r) { return String(r[1]).trim(); }).filter(String);
 }
 
 /** 不出貨日＝「假日」工作表 A 欄（公司額外休假）＋自動抓的國定假日 */
@@ -1062,6 +1063,18 @@ function errorsHtml_(errors) {
 }
 
 /* ───────────── 工具 ───────────── */
+
+/** 一次讀完整張表（不含標題列）：只呼叫一次試算表，比 getLastRow + getRange 快一倍；不足的欄補空白 */
+function sheetRows_(sh, ncols) {
+  if (!sh) return [];
+  var v = sh.getDataRange().getValues();
+  v.shift();
+  if (!ncols) return v;
+  return v.map(function (r) {
+    while (r.length < ncols) r.push('');
+    return r.length > ncols ? r.slice(0, ncols) : r;
+  });
+}
 
 function mustSheet_(name) {
   var s = SpreadsheetApp.getActive().getSheetByName(name);
