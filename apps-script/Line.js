@@ -350,7 +350,18 @@ function lineContent_(messageId) {
 
 function menuProcessLine() { showResult_({ message: processLine_(true) }); } // 手動執行不等待合併時間
 
+/**
+ * 同一時間只允許一個整理在跑：5 分鐘排程、確認店家、工作台、選單可能同時觸發，
+ * 沒鎖的話兩邊會讀到同一批「未處理」訊息，各寫一次訂單（重複列）。
+ */
 function processLine_(force) {
+  var lock = LockService.getDocumentLock();
+  if (lock && !lock.tryLock(25000)) return '另一個整理正在進行中，稍後會自動處理';
+  try { return processLineLocked_(force); }
+  finally { if (lock) lock.releaseLock(); }
+}
+
+function processLineLocked_(force) {
   var cfg = readConfig_();
   var log = ensureSheet_(LINE_SHEET.LOG, LOG_HEADERS);
   if (log.getLastRow() < 2) return '沒有 LINE 訊息';
@@ -383,13 +394,13 @@ function processLine_(force) {
     cfg: cfg, aliases: readAliases_(), products: unique_(readProducts_()), holidays: readHolidays_(),
     bindings: readBindings_(), vendorInfo: readVendorInfo_(), agents: agents, history: null, today: fmtDate_(new Date())
   };
-  var counts = { order: 0, unclear: 0, not_order: 0, recycle: 0, parked: 0 };
+  var counts = { order: 0, unclear: 0, not_order: 0, recycle: 0, parked: 0, dup: 0 };
   segs.forEach(function (seg) {
     var kind = handleSegment_(seg, ctx, log);
     counts[kind]++;
   });
   notifyUnbound_();
-  return '處理 ' + segs.length + ' 段對話：明確 ' + counts.order + '、待確認 ' + counts.unclear + '、非訂單 ' + counts.not_order + '、回收 ' + counts.recycle + (counts.parked ? '、等待確認店家 ' + counts.parked : '') +
+  return '處理 ' + segs.length + ' 段對話：明確 ' + counts.order + '、待確認 ' + counts.unclear + '、非訂單 ' + counts.not_order + '、回收 ' + counts.recycle + (counts.parked ? '、等待確認店家 ' + counts.parked : '') + (counts.dup ? '、重複略過 ' + counts.dup : '') +
     (msgs.length && !segs.length ? '（客戶可能還在輸入，' + (cfg['合併等待分鐘'] || 10) + ' 分鐘沒有新訊息後才會處理）' : '');
 }
 
@@ -544,6 +555,8 @@ function handleSegment_(seg, ctx, log) {
 
   var trial = truthy_(cfg['試跑模式']);
   var target = ensureSheet_(trial ? LINE_SHEET.TRIAL : SHEET.ORDERS, ORDER_HEADERS);
+  // 同一段訊息整理過了（例如確認店家時又整理一次）：保留最新的判讀
+  if (dropDuplicateRows_(target, 'LINE|' + seg.userId + '|' + segId).keepOld) { mark('重複（已有訂單，略過）'); return 'dup'; }
   var recvAt = new Date(first.ts);
   var stamp = Utilities.formatDate(recvAt, TZ, 'MM/dd HH:mm');
 
@@ -601,6 +614,67 @@ function handleSegment_(seg, ctx, log) {
   target.getRange(target.getLastRow() + 1, 1, rows.length, ORDER_HEADERS.length).setValues(rows);
   mark(unclear ? '待確認' : '明確訂單');
   return unclear ? 'unclear' : 'order';
+}
+
+/**
+ * 同一段訊息（來源相同）已經寫過訂單：
+ * 舊列還沒人處理（建議／待確認）→ 刪掉，改寫最新判讀；舊列已確認、暫緩或已產單 → 保留舊的，不再新增
+ */
+function dropDuplicateRows_(sh, source) {
+  var n = sh.getLastRow() - 1;
+  if (n < 1) return { keepOld: false, removed: 0 };
+  var vals = sh.getRange(2, 1, n, ORDER_HEADERS.length).getValues();
+  var del = [], keep = false;
+  vals.forEach(function (r, i) {
+    if (String(r[COL['來源']]) !== source) return;
+    var st = String(r[COL['狀態']]).trim();
+    if (st === '建議' || st === '待確認') del.push(i + 2);
+    else if (st !== '取消') keep = true;
+  });
+  if (keep) return { keepOld: true, removed: 0 };
+  for (var k = del.length - 1; k >= 0; k--) sh.deleteRow(del[k]);
+  return { keepOld: false, removed: del.length };
+}
+
+/**
+ * 清除已經產生的重複列（維護選單）：同一段訊息、同型號同數量出現多次時只留一筆
+ * 有人處理過的（待出貨、暫緩、已產單…）優先保留，否則留最新的；只刪「建議／待確認」的列，取消的列不動
+ */
+function menuDedupeOrders() {
+  var ui = SpreadsheetApp.getUi();
+  if (ui.alert('清除重複的 LINE 訂單', '同一則 LINE 訊息被整理成多筆相同的訂單時，只保留一筆（優先保留已確認的，否則保留最新的）。\n只會刪除狀態為「建議」或「待確認」的重複列。要繼續嗎？', ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
+  var lines = [];
+  [SHEET.ORDERS, LINE_SHEET.TRIAL].forEach(function (name) {
+    var sh = SpreadsheetApp.getActive().getSheetByName(name);
+    if (!sh) return;
+    var n = dedupeSheet_(sh);
+    if (n) lines.push(name + '：刪除 ' + n + ' 列');
+  });
+  showResult_({ message: lines.length ? lines.join('\n') : '沒有重複的訂單' });
+}
+
+function dedupeSheet_(sh) {
+  var n = sh.getLastRow() - 1;
+  if (n < 1) return 0;
+  var vals = sh.getRange(2, 1, n, ORDER_HEADERS.length).getValues();
+  var groups = {};
+  vals.forEach(function (r, i) {
+    var src = String(r[COL['來源']]);
+    var st = String(r[COL['狀態']]).trim();
+    if (src.indexOf('LINE|') !== 0 || st === '取消') return;
+    var key = src + '|' + r[COL['型號']] + '|' + r[COL['數量']] + '|' + r[COL['8pin數']];
+    (groups[key] = groups[key] || []).push({ row: i + 2, pending: st === '建議' || st === '待確認' });
+  });
+  var del = [];
+  Object.keys(groups).forEach(function (k) {
+    var g = groups[k];
+    if (g.length < 2) return;
+    var handled = g.filter(function (x) { return !x.pending; });
+    var keepRow = handled.length ? handled[handled.length - 1].row : g[g.length - 1].row;
+    g.forEach(function (x) { if (x.pending && x.row !== keepRow) del.push(x.row); });
+  });
+  del.sort(function (a, b) { return b - a; }).forEach(function (r) { sh.deleteRow(r); });
+  return del.length;
 }
 
 /** 同一 LINE 帳號、出貨日還沒到的訂單：未產單（可改）與已產單（需重印） */

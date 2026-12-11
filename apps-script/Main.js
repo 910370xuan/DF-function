@@ -95,6 +95,7 @@ function onOpen() {
       .addItem('同步廠商清冊', 'syncVendors')
       .addItem('更新國定假日', 'menuRefreshHolidays')
       .addItem('整理 LINE帳號對照', 'menuTidyBindings')
+      .addItem('清除重複的 LINE 訂單', 'menuDedupeOrders')
       .addItem('整理表格外觀', 'menuFormatSheets')
       .addItem('清理產單暫存試算表', 'cleanupTempSheets')
       .addItem('設定金鑰（LINE／Claude）', 'menuSetKeys')
@@ -262,7 +263,7 @@ function runBatch_(type, opts) {
     }
     notify_('【出貨】' + today + ' ' + type + ' ' + batchId + '：' + built.groups.length + ' 家店',
       summaryHtml_(built, batchId, ss.getUrl()) + ledgerNote, attachments);
-    return { ok: true, message: type + ' ' + batchId + ' 完成：' + built.groups.length + ' 家店' };
+    return { ok: true, message: type + ' ' + batchId + ' 完成：' + built.groups.length + ' 家店，PDF 已寄到通知信箱', batchId: batchId, inv: url(invPdf), lbl: url(lblPdf) };
   } catch (err) {
     notify_('【出貨】產單失敗', '<p>' + type + ' 產單失敗，訂單狀態與單據編號都沒有變更。</p><pre>' + esc_(err && err.stack || err) + '</pre>', []);
     throw err;

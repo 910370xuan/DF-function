@@ -28,6 +28,7 @@ function wbData() {
     now: Utilities.formatDate(new Date(), TZ, 'HH:mm'),
     trial: truthy_(cfg['試跑模式']),
     mainDone: PropertiesService.getScriptProperties().getProperty('mainDone') === today,
+    afterMain: Utilities.formatDate(new Date(), TZ, 'HH:mm') >= String(cfg['主批次時間'] || '10:00'),
     stores: readVendorNames_(),
     products: readProducts_(),
     combos: readCombos_(),
@@ -329,7 +330,7 @@ function wbConfirmBinding(p) {
   b.sh.getRange(b.row, 3).setValue(p.store);
   b.sh.getRange(b.row, BIND_OK).setValue(true);
   confirmBinding_(b.sh, b.row);
-  return '已確認「' + p.store + '」，這個帳號等待中的訊息已整理成訂單';
+  return '已確認「' + p.store + '」，這個帳號等待中的訊息已整理成訂單（若系統正在整理其他訊息，會在 5 分鐘內補上）';
 }
 
 /** 不是經銷：之後這個帳號的訊息都不處理 */
@@ -399,10 +400,11 @@ function wbCustomerNonDealer(p) {
 
 /* ───────────── 其他 ───────────── */
 
+/** 產生補單：PDF 寄到通知信箱，並回傳連結讓工作台直接開啟列印 */
 function wbSupplement() {
   var res = runBatch_('補單', { manual: true });
   if (res && res.ok === false) throw new Error(res.message);
-  return res && res.message ? res.message : '完成';
+  return { message: res && res.message ? res.message : '完成', inv: res && res.inv || '', lbl: res && res.lbl || '', batchId: res && res.batchId || '' };
 }
 
 function wbProcessLine() {

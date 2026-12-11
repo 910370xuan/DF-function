@@ -125,6 +125,7 @@ function render() {
   DIRTY = false;
 }
 
+function saveTab() { try { localStorage.setItem('wbTab', TAB); } catch (e) {} }
 function setTab(t) {
   if (DIRTY && !confirm('這一頁有還沒確認的修改，切換分頁會清掉，確定嗎？')) return;
   TAB = t; try { localStorage.setItem('wbTab', t); } catch (e) {} render(); }
@@ -238,8 +239,13 @@ function confirmOrder(i) {
   if (!items.length) bad.push('品項');
   if (bad.length) { cardErr(el, '還缺：' + bad.filter(function (x, k) { return bad.indexOf(x) === k; }).join('、')); return; }
   var ids = items.map(function (x) { return x.id; }).concat(removed);
+  var shipVal = ship.value;
   work(el, 'wbConfirmOrder', { sheet: o.sheet, store: store.value.trim(), ship: ship.value, items: items, removed: removed },
-    function () { removeFrom(D.orders, o); },
+    function () {
+      removeFrom(D.orders, o);
+      // 主批次時間（10:00）之後確認、今天要出的單：直接跳到補單，一鍵產生 PDF
+      if (o.sheet === '出貨清單' && D.afterMain && shipVal <= D.today) setTimeout(function () { TAB = 'sup'; saveTab(); refresh(true); }, 600);
+    },
     function () { undoOrder(o, ids); });
 }
 
@@ -367,25 +373,35 @@ function custNonDealer(i) {
 }
 
 /* ───── 補單 ───── */
+var LAST = null; // 剛產生的補單：PDF 連結
+function lastCard() {
+  if (!LAST) return '';
+  return '<div class="card" style="border-color:var(--green);background:var(--green2)"><div class="who">✅ ' + esc(LAST.message) + '</div>' +
+    '<p class="meta" style="margin:6px 0">PDF 已寄到通知信箱，也可以直接開啟列印（列印時選「實際大小／100%」）：</p><div class="acts">' +
+    (LAST.inv ? '<a class="btn ok" target="_blank" href="' + esc(LAST.inv) + '">📄 開啟出貨單 PDF</a>' : '') +
+    (LAST.lbl ? '<a class="btn pri" target="_blank" href="' + esc(LAST.lbl) + '">📦 開啟貨運單 PDF</a>' : '') + '</div></div>';
+}
+
 function renderSup() {
   var s = D.supplement;
-  var h = head('補單', D.mainDone ? '10:00 主批次之後新增、今天要出貨的訂單。需要出貨就按「產生補單」，會產生出貨單、貨運單 PDF 並寄 Email。'
+  var h = head('補單', (D.mainDone || D.afterMain) ? '主批次之後確認、今天要出貨的訂單。按一下就產生出貨單、貨運單 PDF，寄到信箱，也可以在這裡直接開啟列印。'
     : '今天的主批次還沒執行（設定的時間到了會自動產單）。下面是目前會被印出的訂單。');
+  if (D.trial) h += '<p class="hint">試跑模式：「LINE試跑」的訂單不會出現在這裡，只有「出貨清單」的訂單會產單。</p>';
   var errs = s.errors.length ? '<div class="card"><div class="why">以下資料有誤，不會產單：\n' + esc(s.errors.join('\n')) + '</div></div>' : '';
-  if (!s.groups.length) return h + errs + empty('目前沒有要補印的訂單');
-  return h + errs + '<div class="card" id="supcard">' + s.groups.map(function (g) {
+  if (!s.groups.length) return h + lastCard() + errs + (LAST ? '' : empty('目前沒有要補印的訂單'));
+  return h + lastCard() + errs + '<div class="card" id="supcard">' + s.groups.map(function (g) {
     return '<div style="margin-bottom:10px"><b>' + esc(g.store) + '</b><ul class="list">' + g.lines.map(function (l) { return '<li>' + esc(l) + '</li>'; }).join('') + '</ul></div>';
   }).join('') +
-    '<div class="acts"><button class="btn ok" onclick="supplement()">🖨 ' + (D.mainDone ? '產生補單' : '現在就產單') + '（' + s.groups.length + ' 家店）</button></div>' +
+    '<div class="acts"><button class="btn ok" onclick="supplement()">🖨 ' + (D.mainDone ? '產生補單並寄出 PDF' : '現在就產單並寄出 PDF') + '（' + s.groups.length + ' 家店）</button></div>' +
     '<p class="meta">只有一單要直接手打：到出貨清單把狀態改成「已手打」。</p></div>';
 }
 
 function supplement() {
-  if (!confirm('確定產生出貨單？')) return;
+  if (!confirm('確定產生出貨單、貨運單 PDF 並寄到信箱？')) return;
   var el = $('supcard');
   el.classList.add('busy');
   BUSY++;
-  call('wbSupplement').then(function (m) { BUSY--; toast(m); TAB = 'today'; refresh(true); })
+  call('wbSupplement').then(function (r) { BUSY--; LAST = r; toast(r.message); TAB = 'sup'; refresh(true); })
     .catch(function (e) { BUSY--; cardErr(el, e); });
 }
 
