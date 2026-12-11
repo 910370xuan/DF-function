@@ -432,6 +432,43 @@ function appendLedger_(groups, today, batchId, cfg) {
   return rows.length;
 }
 
+/**
+ * 16:00 統整時：出貨清單裡今天出貨、狀態改成「已手打」的訂單，一併寫進主檔「庫存管理」
+ * 寫過的列在「批次」欄註記「手打登記」，之後不會重複寫；只處理出貨日是今天的列（不回頭補以前的）
+ */
+function ledgerManual_(today) {
+  var cfg = readConfig_();
+  if (!truthy_(cfg['自動寫入庫存管理']) || !mainIds_()[0]) return '';
+  var orders = readOrders_();
+  var picked = orders.rows.filter(function (r) { return r.status === '已手打' && !r.batch && r.shipDate === today && r.store && r.product; });
+  if (!picked.length) return '';
+  var built = Core.buildGroups(picked.map(function (r) { return Object.assign({}, r, { status: '待出貨' }); }), {
+    today: today, vendors: readVendorNames_(), products: readProducts_(),
+    eligible: splitList_(cfg['10+1適用型號']), giftExcept: Core.parseGiftExcept(cfg['10+1例外'])
+  });
+  var pay = {};
+  vendorRows_().forEach(function (r) { var n = String(r[2]).trim(); if (n) pay[n] = String(r[15] || '').trim(); });
+  var noById = {};
+  picked.forEach(function (r) { noById[r.id] = r.orderNo; });
+  built.groups.forEach(function (g) {
+    // 有在「單據編號」欄填手打的編號就用它，沒填寫「手打」
+    var nos = g.rowIds.map(function (id) { return noById[id]; }).filter(String);
+    g.orderNo = nos.length ? nos.filter(function (x, i) { return nos.indexOf(x) === i; }).join('、') + '（手打）' : '手打';
+    g.pay = pay[g.store] || '';
+  });
+  var html = '';
+  if (built.groups.length) {
+    var n = appendLedger_(built.groups, today, '手打-' + today.replace(/-/g, ''), cfg);
+    var ok = {};
+    built.groups.forEach(function (g) { g.rowIds.forEach(function (id) { ok[id] = 1; }); });
+    var tag = '手打登記 ' + today.slice(5).replace('-', '/');
+    orders.rows.forEach(function (r) { if (ok[r.id]) orders.sheet.getRange(r.rowIndex, COL['批次'] + 1).setValue(tag); });
+    html += '<p>已把手打的單寫入主檔「庫存管理」' + n + ' 列：' + built.groups.map(function (g) { return esc_(g.store); }).join('、') + '（小計留白；單據編號欄有填的會一起寫入）。</p>';
+  }
+  if (built.errors.length) html += '<p>⚠ 以下手打的單資料有誤，沒有寫入庫存管理，請手動登記：' + built.errors.map(function (e) { return esc_(e.message); }).join('；') + '</p>';
+  return html;
+}
+
 /** 手打出貨單時：取號並記錄，避免與系統撞號 */
 function reserveOrderNo() {
   var lock = LockService.getScriptLock();
@@ -607,7 +644,8 @@ function readOrders_(prefetched) {
       discount: r[COL['折讓金額']],
       paid: r[COL['已收金額']],
       status: String(r[COL['狀態']] || '').trim(),
-      batch: String(r[COL['批次']] || '').trim()
+      batch: String(r[COL['批次']] || '').trim(),
+      orderNo: String(r[COL['單據編號']] || '').trim()
     };
   });
   if (changedIds) {

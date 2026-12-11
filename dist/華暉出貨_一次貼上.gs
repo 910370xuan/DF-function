@@ -1,6 +1,6 @@
 /* 華暉出貨自動化：請整份貼進 Apps Script 的 Code.gs（取代原本內容）。由 scripts/bundle.js 產生，請勿手改。 */
 
-var APP_VERSION = '2026-12-11 05:18';
+var APP_VERSION = '2026-12-11 05:27';
 
 /**
  * 純邏輯（不呼叫任何 Google 服務），Apps Script 與 Node 測試共用。
@@ -1375,6 +1375,43 @@ function appendLedger_(groups, today, batchId, cfg) {
   return rows.length;
 }
 
+/**
+ * 16:00 統整時：出貨清單裡今天出貨、狀態改成「已手打」的訂單，一併寫進主檔「庫存管理」
+ * 寫過的列在「批次」欄註記「手打登記」，之後不會重複寫；只處理出貨日是今天的列（不回頭補以前的）
+ */
+function ledgerManual_(today) {
+  var cfg = readConfig_();
+  if (!truthy_(cfg['自動寫入庫存管理']) || !mainIds_()[0]) return '';
+  var orders = readOrders_();
+  var picked = orders.rows.filter(function (r) { return r.status === '已手打' && !r.batch && r.shipDate === today && r.store && r.product; });
+  if (!picked.length) return '';
+  var built = Core.buildGroups(picked.map(function (r) { return Object.assign({}, r, { status: '待出貨' }); }), {
+    today: today, vendors: readVendorNames_(), products: readProducts_(),
+    eligible: splitList_(cfg['10+1適用型號']), giftExcept: Core.parseGiftExcept(cfg['10+1例外'])
+  });
+  var pay = {};
+  vendorRows_().forEach(function (r) { var n = String(r[2]).trim(); if (n) pay[n] = String(r[15] || '').trim(); });
+  var noById = {};
+  picked.forEach(function (r) { noById[r.id] = r.orderNo; });
+  built.groups.forEach(function (g) {
+    // 有在「單據編號」欄填手打的編號就用它，沒填寫「手打」
+    var nos = g.rowIds.map(function (id) { return noById[id]; }).filter(String);
+    g.orderNo = nos.length ? nos.filter(function (x, i) { return nos.indexOf(x) === i; }).join('、') + '（手打）' : '手打';
+    g.pay = pay[g.store] || '';
+  });
+  var html = '';
+  if (built.groups.length) {
+    var n = appendLedger_(built.groups, today, '手打-' + today.replace(/-/g, ''), cfg);
+    var ok = {};
+    built.groups.forEach(function (g) { g.rowIds.forEach(function (id) { ok[id] = 1; }); });
+    var tag = '手打登記 ' + today.slice(5).replace('-', '/');
+    orders.rows.forEach(function (r) { if (ok[r.id]) orders.sheet.getRange(r.rowIndex, COL['批次'] + 1).setValue(tag); });
+    html += '<p>已把手打的單寫入主檔「庫存管理」' + n + ' 列：' + built.groups.map(function (g) { return esc_(g.store); }).join('、') + '（小計留白；單據編號欄有填的會一起寫入）。</p>';
+  }
+  if (built.errors.length) html += '<p>⚠ 以下手打的單資料有誤，沒有寫入庫存管理，請手動登記：' + built.errors.map(function (e) { return esc_(e.message); }).join('；') + '</p>';
+  return html;
+}
+
 /** 手打出貨單時：取號並記錄，避免與系統撞號 */
 function reserveOrderNo() {
   var lock = LockService.getScriptLock();
@@ -1550,7 +1587,8 @@ function readOrders_(prefetched) {
       discount: r[COL['折讓金額']],
       paid: r[COL['已收金額']],
       status: String(r[COL['狀態']] || '').trim(),
-      batch: String(r[COL['批次']] || '').trim()
+      batch: String(r[COL['批次']] || '').trim(),
+      orderNo: String(r[COL['單據編號']] || '').trim()
     };
   });
   if (changedIds) {
@@ -2946,6 +2984,9 @@ function hourlyConfirmMail_(today, hm) {
 /** 16:00（當日截止時間）：庫存登記完成確認信，今天最後一封 */
 function dayEndMail_(today) {
   var ss = SpreadsheetApp.getActive();
+  // 今天改成「已手打」的單，也在這時候寫進庫存管理
+  try { var manual = ledgerManual_(today); if (manual) addDayLedger_('<p><b>手打的單</b>：</p>' + manual); }
+  catch (e) { addDayLedger_('<p>⚠ 手打的單寫入庫存管理失敗，請手動登記：' + esc_(e && e.message || e) + '</p>'); }
   var batches = [];
   var bh = ss.getSheetByName(SHEET.BATCHES);
   if (bh && bh.getLastRow() > 1) {
@@ -2958,7 +2999,7 @@ function dayEndMail_(today) {
   var left = 0;
   readOrders_().rows.forEach(function (r) { if (r.status === '待出貨' && r.shipDate && r.shipDate <= today) left++; });
   var html = '<p>今天（' + today + '）的出貨單與庫存登記結果：</p>';
-  if (!batches.length) html += '<p>今天沒有產生出貨單，庫存管理沒有新增出庫。</p>';
+  if (!batches.length) html += ledger.length ? '<p>今天系統沒有產生出貨單。</p>' : '<p>今天沒有產生出貨單，庫存管理沒有新增出庫。</p>';
   else html += '<table border="1" cellpadding="4" style="border-collapse:collapse"><tr><th>時間</th><th>批次</th><th>店家數</th><th>單據編號</th></tr>' +
     batches.map(function (r) { return '<tr><td>' + Utilities.formatDate(r[1], TZ, 'HH:mm') + '</td><td>' + esc_(r[2] + ' ' + r[0]) + '</td><td>' + esc_(r[3]) + '</td><td>' + esc_(r[4]) + '</td></tr>'; }).join('') + '</table>';
   if (ledger.length) html += '<h3>庫存管理登記</h3>' + ledger.join('');
@@ -2970,7 +3011,7 @@ function dayEndMail_(today) {
   var non = nonOrdersSince_(today, 0);
   if (non.length) html += '<h3>今天判斷為「不是訂單」的訊息</h3><p>請掃一眼，有漏判的再補單：</p><ul>' + non.map(function (t) { return '<li>' + esc_(t) + '</li>'; }).join('') + '</ul>';
   html += '<p><a href="' + ss.getUrl() + '">開啟華暉出貨自動化</a></p>';
-  var subj = '【出貨】' + today.slice(5).replace('-', '/') + ' ' + (warn || left ? '庫存登記（有項目需要確認）' : batches.length ? '庫存登記完成' : '今天沒有產單');
+  var subj = '【出貨】' + today.slice(5).replace('-', '/') + ' ' + (warn || left ? '庫存登記（有項目需要確認）' : batches.length || ledger.length ? '庫存登記完成' : '今天沒有產單');
   return notifyQuiet_(subj, html, []);
 }
 

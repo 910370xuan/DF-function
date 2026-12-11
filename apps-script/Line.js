@@ -852,6 +852,9 @@ function hourlyConfirmMail_(today, hm) {
 /** 16:00（當日截止時間）：庫存登記完成確認信，今天最後一封 */
 function dayEndMail_(today) {
   var ss = SpreadsheetApp.getActive();
+  // 今天改成「已手打」的單，也在這時候寫進庫存管理
+  try { var manual = ledgerManual_(today); if (manual) addDayLedger_('<p><b>手打的單</b>：</p>' + manual); }
+  catch (e) { addDayLedger_('<p>⚠ 手打的單寫入庫存管理失敗，請手動登記：' + esc_(e && e.message || e) + '</p>'); }
   var batches = [];
   var bh = ss.getSheetByName(SHEET.BATCHES);
   if (bh && bh.getLastRow() > 1) {
@@ -864,7 +867,7 @@ function dayEndMail_(today) {
   var left = 0;
   readOrders_().rows.forEach(function (r) { if (r.status === '待出貨' && r.shipDate && r.shipDate <= today) left++; });
   var html = '<p>今天（' + today + '）的出貨單與庫存登記結果：</p>';
-  if (!batches.length) html += '<p>今天沒有產生出貨單，庫存管理沒有新增出庫。</p>';
+  if (!batches.length) html += ledger.length ? '<p>今天系統沒有產生出貨單。</p>' : '<p>今天沒有產生出貨單，庫存管理沒有新增出庫。</p>';
   else html += '<table border="1" cellpadding="4" style="border-collapse:collapse"><tr><th>時間</th><th>批次</th><th>店家數</th><th>單據編號</th></tr>' +
     batches.map(function (r) { return '<tr><td>' + Utilities.formatDate(r[1], TZ, 'HH:mm') + '</td><td>' + esc_(r[2] + ' ' + r[0]) + '</td><td>' + esc_(r[3]) + '</td><td>' + esc_(r[4]) + '</td></tr>'; }).join('') + '</table>';
   if (ledger.length) html += '<h3>庫存管理登記</h3>' + ledger.join('');
@@ -876,7 +879,7 @@ function dayEndMail_(today) {
   var non = nonOrdersSince_(today, 0);
   if (non.length) html += '<h3>今天判斷為「不是訂單」的訊息</h3><p>請掃一眼，有漏判的再補單：</p><ul>' + non.map(function (t) { return '<li>' + esc_(t) + '</li>'; }).join('') + '</ul>';
   html += '<p><a href="' + ss.getUrl() + '">開啟華暉出貨自動化</a></p>';
-  var subj = '【出貨】' + today.slice(5).replace('-', '/') + ' ' + (warn || left ? '庫存登記（有項目需要確認）' : batches.length ? '庫存登記完成' : '今天沒有產單');
+  var subj = '【出貨】' + today.slice(5).replace('-', '/') + ' ' + (warn || left ? '庫存登記（有項目需要確認）' : batches.length || ledger.length ? '庫存登記完成' : '今天沒有產單');
   return notifyQuiet_(subj, html, []);
 }
 
