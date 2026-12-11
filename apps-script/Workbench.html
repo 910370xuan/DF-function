@@ -55,9 +55,13 @@ table.items td{padding:3px 6px}
 #toast.err{background:var(--red)}
 #toast button{background:none;border:1px solid #fff8;color:#fff;border-radius:5px;padding:3px 10px;cursor:pointer;font:inherit}
 .load{color:var(--mute);padding:40px;text-align:center}
+#ask{position:fixed;inset:0;background:rgba(29,36,48,.35);display:none;align-items:center;justify-content:center;z-index:30}
+#ask .box{background:#fff;border-radius:12px;padding:20px 22px;max-width:440px;width:90%;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+#ask p{margin:0 0 16px;font-size:15px;line-height:1.6;white-space:pre-wrap}
+#ask .acts{justify-content:flex-end;margin:0}
 #printarea{display:none}
 #printmask{position:fixed;inset:0;background:rgba(29,36,48,.55);color:#fff;display:none;align-items:center;justify-content:center;font-size:18px;z-index:20}
-@media print{.app,#toast,#printmask{display:none!important}body{background:#fff}#printarea{display:block}#printarea img{display:block;margin:0;break-after:page}#printarea img:last-child{break-after:auto}}
+@media print{.app,#toast,#printmask,#ask{display:none!important}body{background:#fff}#printarea{display:block}#printarea img{display:block;margin:0 auto;break-after:page;break-inside:avoid}#printarea img:last-child{break-after:auto}}
 </style><style id="pgsize">@page{size:A4;margin:0}</style></head>
 <body>
 <div class="app">
@@ -75,7 +79,7 @@ table.items td{padding:3px 6px}
   </nav>
   <main id="main"><div class="load">讀取中…</div></main>
 </div>
-<div id="printarea"></div><div id="printmask">準備列印中…</div>
+<div id="ask"><div class="box"><p id="ask-msg"></p><div class="acts"><button class="btn" id="ask-no">取消</button><button class="btn ok" id="ask-yes">確定</button></div></div></div><div id="printarea"></div><div id="printmask">準備列印中…</div>
 <div id="toast"><span id="toast-msg"></span><button id="toast-btn" style="display:none"></button></div>
 <datalist id="dl-stores"></datalist>
 <script>
@@ -88,6 +92,17 @@ function $(id) { return document.getElementById(id); }
 function call(fn, arg) {
   return new Promise(function (ok, fail) {
     google.script.run.withSuccessHandler(ok).withFailureHandler(function (e) { fail(e && e.message ? e.message : String(e)); })[fn](arg);
+  });
+}
+
+/** 工作台裡的確認視窗（取代瀏覽器跳在畫面最上方的確認框）；回傳 Promise<boolean> */
+function ask(msg, yes) {
+  return new Promise(function (ok) {
+    $('ask-msg').textContent = msg; $('ask-yes').textContent = yes || '確定';
+    $('ask').style.display = 'flex';
+    var done = function (v) { $('ask').style.display = 'none'; $('ask-yes').onclick = $('ask-no').onclick = null; ok(v); };
+    $('ask-yes').onclick = function () { done(true); }; $('ask-no').onclick = function () { done(false); };
+    $('ask-yes').focus();
   });
 }
 
@@ -125,7 +140,7 @@ function show(d) {
 }
 function stamp() {
   if (!D) return;
-  $('stamp').textContent = (LOADING ? '更新中…（目前顯示 ' + D.now + ' 的資料）' : '更新於 ' + D.now) + (D.trial ? '｜試跑模式' : '');
+  $('stamp').textContent = '更新於 ' + D.now + (LOADING ? '　⟳' : '') + (D.trial ? '｜試跑模式' : '');
 }
 
 function counts() {
@@ -145,8 +160,10 @@ function render() {
 
 function saveTab() { try { localStorage.setItem('wbTab', TAB); } catch (e) {} }
 function setTab(t) {
-  if (DIRTY && !confirm('這一頁有還沒確認的修改，切換分頁會清掉，確定嗎？')) return;
-  TAB = t; try { localStorage.setItem('wbTab', t); } catch (e) {} render(); }
+  var go = function () { TAB = t; try { localStorage.setItem('wbTab', t); } catch (e) {} render(); };
+  if (!DIRTY) return go();
+  ask('這一頁有還沒確認的修改，切換分頁會清掉，確定嗎？', '切換').then(function (y) { if (y) go(); });
+}
 document.querySelectorAll('nav .tab').forEach(function (b) { b.onclick = function () { setTab(b.getAttribute('data-t')); }; });
 
 function head(title, hint, acts) {
@@ -288,11 +305,14 @@ function confirmOrder(i) {
 function orderStatus(i, action) {
   var o = D.orders[i], el = $('o' + i);
   var label = { not_order: '不是訂單', hold: '暫緩', cancel: '取消這筆訂單' }[action];
-  if (action === 'cancel' && !confirm('確定要' + label + '嗎？')) return;
   var ids = o.items.map(function (x) { return x.id; });
-  work(el, 'wbSetOrderStatus', { sheet: o.sheet, ids: ids, action: action },
-    function () { removeFrom(D.orders, o); },
-    function () { undoOrder(o, ids); }, o);
+  var go = function () {
+    work(el, 'wbSetOrderStatus', { sheet: o.sheet, ids: ids, action: action },
+      function () { removeFrom(D.orders, o); },
+      function () { undoOrder(o, ids); }, o);
+  };
+  if (action !== 'cancel') return go();
+  ask('確定要' + label + '嗎？', '取消訂單').then(function (y) { if (y) go(); });
 }
 
 function undoOrder(o, ids) {
@@ -337,8 +357,9 @@ function confirmBind(i) {
 
 function nonDealer(i) {
   var b = D.bindings[i];
-  if (!confirm('確定「' + (b.name || '這個帳號') + '」不是經銷店家？之後這個 LINE 的訊息都不會整理成訂單。')) return;
-  work($('b' + i), 'wbNonDealer', { row: b.row, chatId: b.chatId }, function () {}, null, b);
+  ask('確定「' + (b.name || '這個帳號') + '」不是經銷店家？之後這個 LINE 的訊息都不會整理成訂單。').then(function (y) {
+    if (y) work($('b' + i), 'wbNonDealer', { row: b.row, chatId: b.chatId }, function () {}, null, b);
+  });
 }
 
 function startCust(i) {
@@ -401,14 +422,16 @@ function createCust(i) {
   var miss = REQ.filter(function (k) { return !f[k]; });
   el.querySelectorAll('[data-k]').forEach(function (x) { x.classList.toggle('bad', miss.indexOf(x.getAttribute('data-k')) >= 0); });
   if (miss.length) { cardErr(el, '還缺：' + miss.join('、')); return; }
-  if (!confirm('確定把「' + f['店名'] + '」新增到主檔廠商清冊？')) return;
-  work(el, 'wbCreateCustomer', { row: c.row, chatId: c.chatId, fields: f }, function () {}, null, c).then(function () { if (c._done) refresh(); });
+  ask('確定把「' + f['店名'] + '」新增到主檔廠商清冊？', '建檔').then(function (y) {
+    if (y) work(el, 'wbCreateCustomer', { row: c.row, chatId: c.chatId, fields: f }, function () {}, null, c).then(function () { if (c._done) refresh(); });
+  });
 }
 
 function custNonDealer(i) {
   var c = D.customers[i];
-  if (!confirm('確定不是經銷店家？這份草稿會關閉，之後這個 LINE 的訊息不會整理成訂單。')) return;
-  work($('c' + i), 'wbCustomerNonDealer', { row: c.row, chatId: c.chatId }, function () {}, null, c);
+  ask('確定不是經銷店家？這份草稿會關閉，之後這個 LINE 的訊息不會整理成訂單。').then(function (y) {
+    if (y) work($('c' + i), 'wbCustomerNonDealer', { row: c.row, chatId: c.chatId }, function () {}, null, c);
+  });
 }
 
 /* ───── 補單 ───── */
@@ -462,7 +485,9 @@ function printFiles(files) {
                 return new Promise(function (ok) {
                   var im = new Image();
                   im.onload = ok; im.onerror = ok;
-                  im.style.width = wMm + 'mm'; im.style.height = hMm + 'mm';
+                  // 比紙張略小 1mm：剛好等高時，印表機的進位誤差會多出一張空白頁
+                  var k = (hMm - 1) / hMm;
+                  im.style.width = (wMm * k).toFixed(2) + 'mm'; im.style.height = (hMm - 1).toFixed(2) + 'mm';
                   im.src = c.toDataURL('image/png');
                   area.appendChild(im);
                 });
@@ -485,19 +510,26 @@ function pendingSup() { return D.supplement.groups.length; }
 function unprinted(kind) { return (D.unprinted && D.unprinted[kind]) || []; }
 function printJob(kind, mode) {
   var label = kind === 'both' ? '出貨單、貨運單' : kind === 'lbl' ? '貨運單' : '出貨單';
+  if (BUSY) return toast('上一個動作還在處理，請稍候', true);
   if (D.supplement.groups.some(function (g) { return g.pending; })) return toast('剛確認的訂單還在寫入，請過幾秒再按', true);
   var n = pendingSup(), u = kind === 'both' ? unprinted('inv').concat(unprinted('lbl')) : unprinted(kind);
-  if (!n && !u.length) return toast('今天沒有還沒列印的' + label, true);
-  if (mode === 'mail' && !confirm((n ? '先幫 ' + n + ' 家店產單，再' : '') + '把今天還沒列印的' + label + '寄到信箱給其他人列印？')) return;
-  if (mode !== 'mail' && n && !confirm('先幫 ' + n + ' 家還沒產單的店家產單，再列印' + label + '？')) return;
-  BUSY++;
-  mask(n ? '產單中，約需 20～40 秒…' : '讀取' + label + '中…');
-  call('wbPrintJob', { kind: kind, mode: mode, produce: n > 0 }).then(function (r) {
-    BUSY--;
-    PRINTED = { kind: kind, mode: mode, r: r };
-    if (mode === 'mail') { mask(); toast(r.message); refresh(true); return; }
-    return printFiles(r.files).then(function () { refresh(true); });
-  }).catch(function (e) { BUSY--; mask(); toast(e && e.message ? e.message : String(e), true); refresh(true); });
+  var reprintLast = !n && !u.length; // 今天的都印過了：改成重印最近一批
+  var b = D.overview.batches[D.overview.batches.length - 1];
+  if (reprintLast && (!b || mode === 'mail')) return toast('今天沒有還沒列印的' + label, true);
+  var msg = reprintLast ? '今天的' + label + '都印過了。要重印最近一批（' + b.time + ' ' + b.type + '）嗎？'
+    : (n ? '先幫 ' + n + ' 家還沒產單的店家產單（約 20～40 秒），再' : '') + (mode === 'mail' ? '把今天還沒列印的' + label + '寄到信箱給其他人列印？' : '列印今天還沒列印的' + label + '？');
+  ask(msg, mode === 'mail' ? '寄出' : reprintLast ? '重印' : '列印').then(function (y) {
+    if (!y) return;
+    if (reprintLast) { var k = kind === 'lbl' ? 'lbl' : 'inv'; mask('讀取 PDF 中…'); return call('wbBatchPdf', { url: b[k] }).then(function (r) { return printFiles(r.files); }).catch(function (e) { mask(); toast(e, true); }); }
+    BUSY++;
+    mask(n ? '產單中，約需 20～40 秒…' : '讀取' + label + '中…');
+    call('wbPrintJob', { kind: kind, mode: mode, produce: n > 0 }).then(function (r) {
+      BUSY--;
+      PRINTED = { kind: kind, mode: mode, r: r };
+      if (mode === 'mail') { mask(); toast(r.message); refresh(); return; }
+      return printFiles(r.files).then(function () { refresh(); });
+    }).catch(function (e) { BUSY--; mask(); toast(e && e.message ? e.message : String(e), true); refresh(); });
+  });
 }
 function printedCards() {
   if (!PRINTED) return '';

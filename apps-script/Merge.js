@@ -83,6 +83,7 @@ function wbPrintJob(p) {
     var r0 = runBatch_('補單', { manual: true, noMail: true });
     if (r0 && r0.ok === false) throw new Error(r0.message);
     if (r0 && r0.batchId) pre = r0.message + '；';
+    else if (r0 && r0.message) pre = '沒有產生新的單：' + String(r0.message).split('\n')[0] + '。';
   }
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) throw new Error('系統正在產單，請稍後再按一次');
@@ -107,7 +108,7 @@ function wbPrintJob(p) {
       todo.forEach(function (b) { marks.push([kind, batchKeys_(b)]); });
     });
     var label = kinds.length > 1 ? '出貨單、貨運單' : kinds[0] === 'lbl' ? '貨運單' : '出貨單';
-    if (!files.length) throw new Error(pre + '今天沒有還沒列印的' + label);
+    if (!files.length) throw new Error(pre + (pre ? '所以' : '') + '今天沒有還沒列印的' + label);
     var res = { stores: stores, urls: files.map(function (f) { return f.file.getUrl(); }) };
     if (p.mode === 'mail') {
       notify_('【出貨】' + today + ' 請列印' + label + '：' + stores.length + ' 家店',

@@ -170,7 +170,8 @@ function wbPays_() {
 function wbSupplementList_(today) {
   var cfg = readConfig_();
   var built = Core.buildGroups(readOrders_(wbSheetValues_(SHEET.ORDERS).map(function (r) { return r.slice(); })).rows, {
-    today: today, vendors: readVendorNames_(), products: readProducts_(), eligible: splitList_(cfg['10+1適用型號']), giftExcept: Core.parseGiftExcept(cfg['10+1例外'])
+    today: today, vendors: readVendorNames_(), products: readProducts_(), combos: readCombos_(), // 跟產單用一樣的檢查，清單上的店家才一定產得出來
+    eligible: splitList_(cfg['10+1適用型號']), giftExcept: Core.parseGiftExcept(cfg['10+1例外'])
   });
   return {
     groups: built.groups.map(function (g) {
