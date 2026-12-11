@@ -15,6 +15,7 @@ const out = [
   read('Recycle.js'),
   read('Ui.js'),
   read('Workbench.js'),
+  read('Merge.js'),
   '/** 工作台畫面（由 apps-script/Workbench.html 嵌入） */\nvar WB_HTML = ' + JSON.stringify(read('Workbench.html')) + ';'
 ].join('\n\n');
 fs.mkdirSync(path.join(root, 'dist'), { recursive: true });

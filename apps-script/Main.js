@@ -48,7 +48,7 @@ var CONFIG_DEFAULTS = [
   ['貨運單第二頁列', '42-84', ''],
   ['貨運單列印欄數', 9, 'A～I 欄'],
   ['出貨單縮放比例', 68, '%；與 Google 試算表列印的「依分頁符號自動調整（68%）」相同'],
-  ['合併出貨單與貨運單', '是', '是：出貨單和貨運單合成一個 PDF（先出貨單、後貨運單），列印按一次就好；兩者欄寬或縮放比例不同時會自動分成兩個檔'],
+  ['合併出貨單與貨運單', '否', '是：每一批的出貨單和貨運單合成一個 PDF（兩者欄寬、縮放相同才會合併）；要把今天的出貨單合在一起、貨運單合在一起，請用工作台「合併今日單據」'],
   ['貨運單縮放比例', 68, '%；貼紙對不準時微調，例如 67 或 69'],
   ['貨運單粗體', true, '貨運單文字全部加粗'],
   ['列印上下邊界', 0.75, '英吋；Google「標準」邊界＝上下 0.75'],
@@ -247,7 +247,7 @@ function runBatch_(type, opts) {
     var invParams = printParams_(mustSheet_(SHEET.INVOICE), Number(cfg['出貨單列印欄數']) || 9, cfg['出貨單縮放比例'], cfg);
     var lblParams = printParams_(mustSheet_(SHEET.LABEL), Number(cfg['貨運單列印欄數']) || 9, cfg['貨運單縮放比例'], cfg);
     // 出貨單與貨運單的寬度、縮放一樣時，放進同一份試算表一次匯出：一個 PDF（先出貨單、後貨運單），列印只要按一次
-    var mergeOn = !/^(否|FALSE|N|NO|0)$/i.test(String(cfg['合併出貨單與貨運單']).trim());
+    var mergeOn = /^(是|TRUE|Y|YES|1)$/i.test(String(cfg['合併出貨單與貨運單']).trim());
     var merge = mergeOn && invParams === lblParams;
     var mergeNote = mergeOn && !merge ? '（出貨單和貨運單的欄寬或縮放比例不同，分成兩個 PDF）' : '';
     var invSS = buildInvoices_(ss, built.groups, today, cfg, tmpSheets);
