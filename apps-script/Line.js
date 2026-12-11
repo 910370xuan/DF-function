@@ -816,7 +816,7 @@ function hourlyConfirmMail_(today, hm) {
   var html = '<p>以下是 ' + hm.slice(0, 2) + ':00 前新出現、需要處理的項目，請打開工作台（選單「華暉出貨 → 🧰 開啟工作台」）處理：</p>';
   if (newSup.length) {
     html += '<h3>🖨 待補單 ' + newSup.length + ' 家店</h3>' + groupsTable_(newSup) +
-      '<p>需要出貨：工作台 →「補單」→ 右上角「一鍵列印」或「一鍵寄送」。</p>';
+      '<p>需要出貨：工作台 →「補單」→ 右上角「一鍵列印出貨單」「一鍵列印貨運單」，會產單並把還沒列印的合成一個 PDF 寄到信箱。</p>';
   }
   if (newPending.length) {
     html += '<h3>📝 待確認訂單 ' + newPending.length + ' 筆</h3>' + T + '<tr><th>店家</th><th>品項</th><th>出貨日</th><th>原因／原文</th></tr>' +

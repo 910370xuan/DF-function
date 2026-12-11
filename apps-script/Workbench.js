@@ -35,7 +35,7 @@ function wbData() {
     mainDone: PropertiesService.getScriptProperties().getProperty('mainDone') === today,
     afterMain: now >= String(cfg['主批次時間'] || '10:00'),
     stores: stores, products: products, combos: combos, pays: pays,
-    orders: orders, bindings: binds, customers: custs, supplement: sup, overview: overview,
+    orders: orders, bindings: binds, customers: custs, supplement: sup, overview: overview, unprinted: wbUnprinted_(today),
     perf: { total: Date.now() - t0, parts: perf }
   };
   try {

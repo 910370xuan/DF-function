@@ -125,7 +125,7 @@ function stamp() {
 }
 
 function counts() {
-  var c = { orders: live(D.orders).length, binds: live(D.bindings).length, custs: live(D.customers).length, sup: D.mainDone ? pendingSup() : 0 };
+  var c = { orders: live(D.orders).length, binds: live(D.bindings).length, custs: live(D.customers).length, sup: (D.mainDone ? pendingSup() : 0) + unprinted('inv').length };
   Object.keys(c).forEach(function (k) { var el = $('n-' + k); el.textContent = c[k]; el.className = 'badge' + (c[k] ? ' hot' : ''); });
   stamp();
 }
@@ -147,7 +147,7 @@ document.querySelectorAll('nav .tab').forEach(function (b) { b.onclick = functio
 
 function head(title, hint, acts) {
   return '<div class="top"><h2>' + title + '</h2>' + (D.trial ? '<span class="pill">試跑模式</span>' : '') + '<span class="sp"></span>' +
-    (acts ? '<button class="btn ok" onclick="mergeToday()">📑 合併今日單據</button><button class="btn pri" onclick="sendAll()">✉ 一鍵寄送</button>' : '') + '</div>' +
+    (acts ? '<button class="btn ok" onclick="printMerged(\'inv\')">🖨 一鍵列印出貨單</button><button class="btn ok" onclick="printMerged(\'lbl\')">📦 一鍵列印貨運單</button>' : '') + '</div>' +
     (hint ? '<p class="hint">' + hint + '</p>' : '');
 }
 function empty(msg) { return '<div class="empty"><b>✅</b>' + msg + '</div>'; }
@@ -408,115 +408,59 @@ function custNonDealer(i) {
 }
 
 /* ───── 補單 ───── */
-var LAST = null; // 剛產生的補單：{ message, inv, lbl, batchId, mailed }
-/** 已產生的批次：PDF 連結＋寄到信箱 */
-var PB = [];
+/** 已產生的批次：PDF 連結 */
 function pdfLinks(b) {
-  var k = PB.push(b) - 1;
   return (b.inv ? '<a target="_blank" href="' + esc(b.inv) + '">' + (b.lbl ? '出貨單 PDF' : '出貨單＋貨運單 PDF') + '</a>' : '') + (b.inv && b.lbl ? '｜' : '') +
-    (b.lbl ? '<a target="_blank" href="' + esc(b.lbl) + '">貨運單 PDF</a>' : '') +
-    ' <button class="btn sm" onclick="mailBatch(' + k + ')">' + (b.mailed ? '✉ 再寄一次' : '✉ 寄到信箱') + '</button>';
-}
-function mailBatch(k) {
-  var b = PB[k], id = b.batchId || b.id;
-  if (!id) return;
-  if (!confirm('把 ' + id + ' 的出貨單、貨運單 PDF 寄到信箱？')) return;
-  BUSY++;
-  toast('寄送中…');
-  call('wbMailBatch', { batchId: id }).then(function (m) { BUSY--; b.mailed = true; if (LAST && LAST.batchId === id) LAST.mailed = true; toast(m); render(); })
-    .catch(function (e) { BUSY--; toast(e, true); });
+    (b.lbl ? '<a target="_blank" href="' + esc(b.lbl) + '">貨運單 PDF</a>' : '');
 }
 
-/** 合併今日單據：今天全部出貨單一個 PDF、全部貨運單一個 PDF（每頁 3 家），寄到信箱；還有沒產單的會先產單 */
-var MERGED = null;
-function mergeToday() {
+/** 一鍵列印：還沒產單的先產單，再把今天還沒列印的店家合成一個 PDF 寄到信箱（寄出＝已列印，不會重複） */
+var PRINTED = {};
+function pendingSup() { return D.supplement.groups.length; }
+function unprinted(kind) { return (D.unprinted && D.unprinted[kind]) || []; }
+function printMerged(kind) {
+  var label = kind === 'lbl' ? '貨運單' : '出貨單';
   if (D.supplement.groups.some(function (g) { return g.pending; })) return toast('剛確認的訂單還在寫入，請過幾秒再按', true);
-  var n = pendingSup();
-  if (!confirm(n ? '還有 ' + n + ' 家店沒產單，會先產單，再把今天全部的出貨單、貨運單各合併成一個 PDF 寄到信箱。確定？'
-    : '把今天全部的出貨單、貨運單各合併成一個 PDF，寄到信箱？')) return;
+  var n = pendingSup(), u = unprinted(kind);
+  if (!n && !u.length) return toast('今天沒有尚未列印的' + label, true);
+  if (!confirm((n ? '先幫 ' + n + ' 家還沒產單的店家產單，' : '') + '把' + (n ? '這些和' : '') + (u.length ? ' ' + u.length + ' 家' : '') +
+    '還沒列印的' + label + '合成一個 PDF 寄到信箱？')) return;
   BUSY++;
   var el = $('supcard'); if (el) el.classList.add('busy');
-  var step = n ? call('wbSupplement', { mail: false }).then(function (r) { LAST = r; LAST.mailed = false; toast(r.message + '，接著合併…'); }) : Promise.resolve();
-  step.then(function () {
-    toast('合併今日單據中…');
-    return call('wbMergeToday');
+  toast((n ? '產單並' : '') + '合併' + label + '中…');
+  call('wbPrintMerged', { kind: kind, produce: n > 0 }).then(function (r) {
+    return r && r.url ? r : call('wbPrintResult');
   }).then(function (r) {
-    return r && r.inv ? r : call('wbMergeResult');
-  }).then(function (r) {
-    BUSY--; MERGED = r;
-    toast(r ? r.message : '合併完成', !!(r && r.mailError)); TAB = TAB === 'today' ? 'today' : 'sup'; refresh(true);
+    BUSY--; if (r) PRINTED[kind] = r;
+    toast(r ? r.message : '完成', !!(r && r.mailError)); refresh(true);
   }).catch(function (e) { BUSY--; if (el) el.classList.remove('busy'); toast(e, true); });
 }
-function mergedCard() {
-  if (!MERGED) return '';
-  return '<div class="card" style="border-color:var(--green);background:var(--green2)"><div class="who">📑 ' + esc(MERGED.message) + '</div>' +
-    '<p class="meta" style="margin-top:6px"><a target="_blank" href="' + esc(MERGED.inv) + '">今日出貨單 PDF</a>｜<a target="_blank" href="' + esc(MERGED.lbl) + '">今日貨運單 PDF</a></p></div>';
+function printedCards() {
+  return ['inv', 'lbl'].map(function (k) {
+    var r = PRINTED[k]; if (!r) return '';
+    return '<div class="card" style="border-color:var(--green);background:var(--green2)"><div class="who">' + (k === 'lbl' ? '📦 ' : '🖨 ') + esc(r.message) + '</div>' +
+      '<p class="meta" style="margin-top:6px"><a target="_blank" href="' + esc(r.url) + '">開啟' + (k === 'lbl' ? '貨運單' : '出貨單') + ' PDF</a>　' + esc(r.stores.join('、')) + '</p></div>';
+  }).join('');
 }
-
-function lastCard() {
-  if (!LAST) return mergedCard();
-  return '<div class="card" style="border-color:var(--green);background:var(--green2)"><div class="who">✅ ' + esc(LAST.message) + '</div>' +
-    '<p class="meta" style="margin-top:6px">' + pdfLinks(LAST) + (LAST.mailed ? '　已寄到通知信箱' : '') + '</p></div>' + mergedCard();
-}
-/** 寄送的對象：有還沒產單的今天訂單 → 先產單再寄；沒有 → 重寄今天最後一個批次 */
-function pendingSup() { return D.supplement.groups.filter(function (g) { return !g.done; }).length; }
-function latestBatch() {
-  if (LAST) return { id: LAST.batchId, inv: LAST.inv, lbl: LAST.lbl };
-  var b = D.overview.batches; return b.length ? b[b.length - 1] : null;
-}
-function sendAll() {
-  if (pendingSup()) return supplement();
-  var b = latestBatch();
-  if (!b) return toast('今天還沒有出貨單可以寄送', true);
-  if (!confirm('把 ' + b.id + ' 的出貨單、貨運單 PDF 寄到信箱？')) return;
-  BUSY++;
-  toast('寄送中…');
-  call('wbMailBatch', { batchId: b.id }).then(function (m) { BUSY--; if (LAST && LAST.batchId === b.id) LAST.mailed = true; toast(m); render(); })
-    .catch(function (e) { BUSY--; toast(e, true); });
+function unprintedCard() {
+  var i = unprinted('inv'), l = unprinted('lbl');
+  if (!i.length && !l.length) return '';
+  return '<div class="card"><b>今天還沒列印</b>' +
+    (i.length ? '<p class="meta" style="margin-top:6px">🖨 出貨單 ' + i.length + ' 家：' + esc(i.join('、')) + '</p>' : '') +
+    (l.length ? '<p class="meta" style="margin-top:4px">📦 貨運單 ' + l.length + ' 家：' + esc(l.join('、')) + '</p>' : '') + '</div>';
 }
 
 function renderSup() {
   var s = D.supplement;
-  var h = head('補單', (D.mainDone || D.afterMain) ? '主批次之後確認、今天要出貨的訂單。右上角「一鍵寄送」把全部店家產單並把 PDF 寄到信箱；每家店右側「寄送」只產這一家。「合併今日單據」把今天所有批次的出貨單合成一個 PDF、貨運單合成一個 PDF（每頁 3 家）寄到信箱，各按一次列印就好。'
-    : '今天的主批次還沒執行（設定的時間到了會自動產單）。下面是目前會被印出的訂單；現在按右上角也可以先產單。', true);
+  var h = head('補單', '右上角「一鍵列印出貨單」「一鍵列印貨運單」：還沒產單的店家會先產單，再把今天還沒列印的店家合成一個 PDF 寄到信箱，開附件按一次列印就好。已經寄出過的（例如 10:00 主批次）不會重複。', true);
   if (D.trial) h += '<p class="hint">試跑模式：「LINE試跑」的訂單不會出現在這裡，只有「出貨清單」的訂單會產單。</p>';
   var errs = s.errors.length ? '<div class="card"><div class="why">以下資料有誤，不會產單：\n' + esc(s.errors.join('\n')) + '</div></div>' : '';
-  if (!s.groups.length) return h + lastCard() + errs + (LAST || MERGED ? '' : empty('目前沒有要補印的訂單'));
-  return h + lastCard() + errs + '<div class="card" id="supcard">' + s.groups.map(function (g, i) {
-    return '<div style="display:flex;gap:10px;align-items:flex-start;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid #eee"><div style="flex:1"><b>' + esc(g.store) + '</b>' +
-      (g.pending ? ' <span class="meta">（寫入中…）</span>' : '') + (g.busy ? ' <span class="meta">（產單寄送中…）</span>' : '') +
-      '<ul class="list">' + g.lines.map(function (l) { return '<li>' + esc(l) + '</li>'; }).join('') + '</ul></div>' +
-      (g.done ? '<span class="meta">' + pdfLinks(g.done) + '</span>' :
-        '<button class="btn pri" ' + (g.pending || g.busy ? 'disabled' : '') + ' onclick="sendStore(' + i + ')">✉ 寄送</button>') + '</div>';
-  }).join('') + '<p class="meta">共 ' + s.groups.length + ' 家店。只有一單要直接手打：到出貨清單把狀態改成「已手打」。</p></div>';
-}
-
-/** 只產這一家店的補單，PDF 寄到信箱 */
-function sendStore(i) {
-  var g = D.supplement.groups[i];
-  if (!g || g.pending || g.done || g.busy) return;
-  if (!confirm('產生「' + g.store + '」的補單，並把 PDF 寄到信箱？')) return;
-  BUSY++; g.busy = true; render();
-  toast('產生「' + g.store + '」的出貨單並寄送中…');
-  call('wbSupplement', { mail: true, store: g.store }).then(function (r) {
-    BUSY--; g.busy = false; LAST = r; LAST.mailed = !r.mailError;
-    g.done = r; g.done.mailed = LAST.mailed;
-    toast(r.message, !!r.mailError); render();
-  }).catch(function (e) { BUSY--; g.busy = false; render(); toast(e, true); });
-}
-
-/** 全部待補單的店家一起產單，PDF 寄到信箱 */
-function supplement() {
-  if (D.supplement.groups.some(function (g) { return g.pending; })) return toast('剛確認的訂單還在寫入，請過幾秒再按', true);
-  if (!confirm('產生 ' + pendingSup() + ' 家店的補單，並把 PDF 寄到信箱？')) return;
-  var el = $('supcard');
-  if (el) el.classList.add('busy');
-  BUSY++;
-  toast('產生出貨單並寄送中…');
-  call('wbSupplement', { mail: true }).then(function (r) {
-    BUSY--; LAST = r; LAST.mailed = !r.mailError;
-    toast(r.message, !!r.mailError); TAB = 'sup'; refresh(true);
-  }).catch(function (e) { BUSY--; if (el) cardErr(el, e); toast(e, true); });
+  var list = s.groups.length ? '<div class="card" id="supcard"><b>還沒產單</b>' + s.groups.map(function (g) {
+    return '<div style="margin:8px 0;padding-bottom:6px;border-bottom:1px solid #eee"><b>' + esc(g.store) + '</b>' + (g.pending ? ' <span class="meta">（寫入中…）</span>' : '') +
+      '<ul class="list">' + g.lines.map(function (l) { return '<li>' + esc(l) + '</li>'; }).join('') + '</ul></div>';
+  }).join('') + '<p class="meta">共 ' + s.groups.length + ' 家店，按一鍵列印時會先產單。只有一單要直接手打：到出貨清單把狀態改成「已手打」。</p></div>' : '';
+  var body = printedCards() + errs + unprintedCard() + list;
+  return h + (body || empty('目前沒有要補印的訂單'));
 }
 
 /* ───── 今日概況 ───── */
@@ -527,7 +471,7 @@ function renderToday() {
     '<div><span class="meta">今天待出貨（還沒產單）</span><b>' + ov.counts.ready + '</b></div>' +
     '<div><span class="meta">今天已產單</span><b>' + ov.counts.done + '</b></div>' +
     '<div><span class="meta">待確認店家／新客戶</span><b>' + live(D.bindings).length + '／' + live(D.customers).length + '</b></div></div>';
-  h += mergedCard();
+  h += printedCards() + unprintedCard();
   h += '<div class="card"><b>今天的出貨單</b>';
   if (!ov.batches.length) h += '<p class="meta">今天還沒有產單</p>';
   else h += ov.batches.map(function (b) {

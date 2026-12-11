@@ -22,7 +22,7 @@ var PARSE_HEADERS = ['訊息（貼上客戶訊息）', '店家（可空白）', 
 var ORDER_HEADERS = ['訂單ID', '收單時間', '出貨日', '店家', '型號', '數量', '8pin數', '附註', '狀態', '批次', '單據編號', '來源', '系統訊息', '折讓金額', '已收金額', '確認', '價格組合'];
 var COL = {}; ORDER_HEADERS.forEach(function (h, i) { COL[h] = i; });
 var STATUSES = ['待出貨', '待確認', '建議', '已產單', '已手打', '暫緩', '取消', '已出貨'];
-var BATCH_HEADERS = ['批次ID', '產生時間', '類型', '店家數', '單據編號', '出貨單PDF', '貨運單PDF', '出貨單Excel', '執行者', '貨運單Excel', '耗時'];
+var BATCH_HEADERS = ['批次ID', '產生時間', '類型', '店家數', '單據編號', '出貨單PDF', '貨運單PDF', '出貨單Excel', '執行者', '貨運單Excel', '耗時', '店家'];
 var TZ = 'Asia/Taipei';
 var SUPPLEMENT_KEY = '產生補單（勾選執行）';
 
@@ -48,7 +48,7 @@ var CONFIG_DEFAULTS = [
   ['貨運單第二頁列', '42-84', ''],
   ['貨運單列印欄數', 9, 'A～I 欄'],
   ['出貨單縮放比例', 68, '%；與 Google 試算表列印的「依分頁符號自動調整（68%）」相同'],
-  ['合併出貨單與貨運單', '否', '是：每一批的出貨單和貨運單合成一個 PDF（兩者欄寬、縮放相同才會合併）；要把今天的出貨單合在一起、貨運單合在一起，請用工作台「合併今日單據」'],
+  ['合併出貨單與貨運單', '否', '是：每一批的出貨單和貨運單合成一個 PDF（兩者欄寬、縮放相同才會合併）；工作台的「一鍵列印出貨單／貨運單」會把今天還沒列印的店家各合成一個 PDF'],
   ['貨運單縮放比例', 68, '%；貼紙對不準時微調，例如 67 或 69'],
   ['貨運單粗體', true, '貨運單文字全部加粗'],
   ['列印上下邊界', 0.75, '英吋；Google「標準」邊界＝上下 0.75'],
@@ -275,7 +275,8 @@ function runBatch_(type, opts) {
       batchId, new Date(), type, built.groups.length,
       built.groups.map(function (g) { return g.orderNo; }).join(', '),
       url(invPdf), url(lblPdf), '',
-      Session.getEffectiveUser().getEmail(), '', ''
+      Session.getEffectiveUser().getEmail(), '', '',
+      built.groups.map(function (g) { return g.store; }).join('|') // 店家順序＝出貨單 PDF 的頁序（合併列印用）
     ]);
     var batchRow = ss.getSheetByName(SHEET.BATCHES).getLastRow();
 
@@ -295,14 +296,19 @@ function runBatch_(type, opts) {
     addDayLedger_('<p><b>' + type + ' ' + batchId + '</b>（' + built.groups.length + ' 家店）：</p>' + (ledgerNote || '<p>沒有設定自動寫入庫存管理。</p>'));
     var mailError = '';
     try {
-      if (!opts.noMail) notify_('【出貨】' + today + ' ' + type + ' ' + batchId + '：' + built.groups.length + ' 家店',
-        summaryHtml_(built, batchId, ss.getUrl()) + ledgerNote, attachments);
+      if (!opts.noMail) {
+        notify_('【出貨】' + today + ' ' + type + ' ' + batchId + '：' + built.groups.length + ' 家店',
+          summaryHtml_(built, batchId, ss.getUrl()) + ledgerNote, attachments);
+        // 已寄出＝已列印：之後「一鍵列印」不會再把這批印一次
+        markPrinted_(today, 'inv', built.groups.map(function (g, i) { return batchId + '#' + i; }));
+        markPrinted_(today, 'lbl', built.groups.map(function (g, i) { return batchId + '#' + i; }));
+      }
       else if (/⚠/.test(ledgerNote)) notify_('【出貨】' + today + ' ' + type + ' ' + batchId + '：主檔寫入結果', ledgerNote, []);
     } catch (e) { mailError = String(e && e.message || e); console.error(mailError); }
     if (!opts.noMail) lap('寄信');
     var perf = ((Date.now() - t0) / 1000).toFixed(1) + ' 秒：' + laps.join('、');
     console.log(type + ' ' + batchId + ' 耗時 ' + perf);
-    try { ss.getSheetByName(SHEET.BATCHES).getRange(batchRow, BATCH_HEADERS.length).setValue(perf); } catch (e) { /* 只是紀錄 */ }
+    try { ss.getSheetByName(SHEET.BATCHES).getRange(batchRow, 11).setValue(perf); } catch (e) { /* 只是紀錄 */ }
     return { ok: true, perf: perf, batchId: batchId, inv: url(invPdf), lbl: url(lblPdf), mailError: mailError,
       message: type + ' ' + batchId + ' 完成：' + built.groups.length + ' 家店' + mergeNote +
         (mailError ? '；⚠ ' + mailError + '，PDF 可直接開啟列印' : opts.noMail ? '' : '，PDF 已寄到 ' + notifyTo_()) };
