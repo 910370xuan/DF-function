@@ -49,7 +49,7 @@ function draftNewCustomer_(chatId, text, res, items, quiet) {
   sh.appendRow(row);
   formatNewCustomerSheet_(sh);
   if (quiet) return;
-  notify_('【出貨】新客戶待建檔：' + (info.storeName || lineName || '未知店名'),
+  notifyQuiet_('【出貨】新客戶待建檔：' + (info.storeName || lineName || '未知店名'),
     '<p>有一個 LINE 對話找不到對應的店家，系統已在「' + NEW_SHEET + '」建立草稿：</p><ul>' +
     '<li>店名：' + esc_(info.storeName || '（未抓到，請補）') + '</li><li>地址：' + esc_(info.address || '（未抓到，請補）') + '</li>' +
     '<li>電話：' + esc_(info.phone || '（未抓到，請補）') + '</li><li>預設價格組合：' + esc_(combo) + '</li></ul>' +

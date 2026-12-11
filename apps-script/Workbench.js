@@ -97,7 +97,9 @@ function wbBindings_() {
   var rows = sh.getRange(2, 1, sh.getLastRow() - 1, BIND_OK).getValues();
   var parked = {};
   var log = ss.getSheetByName(LINE_SHEET.LOG);
-  if (log && log.getLastRow() > 1) {
+  // 訊息紀錄很大：只有在有待確認的帳號時才讀
+  var open = rows.some(function (r) { return r[0] && r[BIND_OK - 1] !== true && r[6] !== true; });
+  if (open && log && log.getLastRow() > 1) {
     log.getRange(2, 1, log.getLastRow() - 1, LOG_COL['狀態'] + 1).getValues().forEach(function (r) {
       if (r[LOG_COL['狀態']] !== PARKED) return;
       var c = r[LOG_COL['對話ID（個人或群組）']];
@@ -329,8 +331,11 @@ function wbConfirmBinding(p) {
   if (b.sh.getRange(b.row, BIND_OK).getValue() === true) throw new Error('這個帳號已經確認過了，請按「重新整理」');
   b.sh.getRange(b.row, 3).setValue(p.store);
   b.sh.getRange(b.row, BIND_OK).setValue(true);
-  confirmBinding_(b.sh, b.row);
-  return '已確認「' + p.store + '」，這個帳號等待中的訊息已整理成訂單（若系統正在整理其他訊息，會在 5 分鐘內補上）';
+  b.sh.getRange(b.row, 5).setValue('已確認 ' + Utilities.formatDate(new Date(), TZ, 'MM/dd HH:mm'));
+  applyBinding_(p.chatId, p.store);
+  // 等待中的訊息只改回「未處理」，馬上回應畫面；整理（可能要問 AI）由工作台在背後另外呼叫
+  releaseParked_(p.chatId, true);
+  return '已確認「' + p.store + '」，等待中的訊息正在背後整理成訂單';
 }
 
 /** 不是經銷：之後這個帳號的訊息都不處理 */
@@ -405,7 +410,7 @@ function wbSupplement(p) {
   var mail = !p || p.mail !== false;
   var res = runBatch_('補單', { manual: true, noMail: !mail });
   if (res && res.ok === false) throw new Error(res.message);
-  return { message: res && res.message ? res.message : '完成', inv: res && res.inv || '', lbl: res && res.lbl || '', batchId: res && res.batchId || '' };
+  return { message: res && res.message ? res.message : '完成', inv: res && res.inv || '', lbl: res && res.lbl || '', batchId: res && res.batchId || '', mailError: res && res.mailError || '' };
 }
 
 /** 把已產生的批次 PDF（出貨單＋貨運單）寄到通知信箱 */
@@ -419,7 +424,7 @@ function wbMailBatch(p) {
   if (!files.length) throw new Error('這個批次沒有 PDF 檔');
   notify_('【出貨】' + r[2] + ' ' + r[0] + '：' + r[3] + ' 家店（PDF）',
     '<p>批次 ' + esc_(r[0]) + '（' + esc_(r[4]) + '），附件為出貨單與貨運單 PDF，列印時請選「實際大小／100%」。</p>', files);
-  return '已把 ' + r[0] + ' 的 PDF 寄到通知信箱';
+  return '已把 ' + r[0] + ' 的 PDF 寄到 ' + notifyTo_();
 }
 
 function wbFileId_(url) {

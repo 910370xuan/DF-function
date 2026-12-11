@@ -172,7 +172,7 @@ function confirmBinding_(sh, row) {
 }
 
 /** 把等待確認店家的訊息改回「未處理」並立即處理 */
-function releaseParked_(chatId) {
+function releaseParked_(chatId, noProcess) {
   var log = SpreadsheetApp.getActive().getSheetByName(LINE_SHEET.LOG);
   if (!log || log.getLastRow() < 2) return 0;
   var data = log.getRange(2, 1, log.getLastRow() - 1, LOG_HEADERS.length).getValues();
@@ -183,7 +183,7 @@ function releaseParked_(chatId) {
       n++;
     }
   });
-  if (n) processLine_(true);
+  if (n && !noProcess) processLine_(true);
   return n;
 }
 
@@ -484,7 +484,7 @@ function handleSegment_(seg, ctx, log) {
       mark('回收：已寫入 ' + where);
     } catch (e) {
       mark('回收：寫入失敗');
-      notify_('【出貨】回收未能寫入主檔', '<p>' + esc_(rStore + ' 回收 ' + qty + ' 個：' + (e && e.message || e)) + '</p><p>原文：' + esc_(text) + '</p><p>請手動登記到回收統計。</p>', []);
+      notifyQuiet_('【出貨】回收未能寫入主檔', '<p>' + esc_(rStore + ' 回收 ' + qty + ' 個：' + (e && e.message || e)) + '</p><p>原文：' + esc_(text) + '</p><p>請手動登記到回收統計。</p>', []);
     }
     return 'recycle';
   }
@@ -767,7 +767,7 @@ function notifyUnbound_() {
     }
   });
   if (!fresh.length) return;
-  notify_('【出貨】有 ' + fresh.length + ' 個 LINE 帳號的訂單等待確認店家',
+  notifyQuiet_('【出貨】有 ' + fresh.length + ' 個 LINE 帳號的訂單等待確認店家',
     '<p>以下 LINE 帳號傳了訂單，但還沒確認是哪一家店。<b>訂單先保留，確認店家後才會出現在出貨清單</b>。系統已用 LINE 名稱比對廠商清冊的聯絡人：</p><ul>' +
     fresh.map(function (r) {
       return '<li>' + esc_(r[1] || '（未取得名稱）') + '：「' + esc_(String(r[7] || '').slice(0, 40)) + '」' + (r[5] ? '　→ 系統建議：<b>' + esc_(r[5]) + '</b>' : '　→ 找不到相符店家') + '</li>';
@@ -813,7 +813,7 @@ function hourlyConfirmMail_(today, hm, props, isLast) {
   if (pending.length) parts.push('待確認 ' + pending.length + ' 筆');
   if (sup) parts.push(sup.count + ' 家店待補單');
   if (!parts.length) parts.push('今天的非訂單訊息');
-  notify_('【出貨】' + hm.slice(0, 2) + ':00 ' + parts.join('、') + (sup ? '，是否需要補單？' : ''), html, []);
+  notifyQuiet_('【出貨】' + hm.slice(0, 2) + ':00 ' + parts.join('、') + (sup ? '，是否需要補單？' : ''), html, []);
   props.setProperty('nonOrderSince', String(Date.now()));
   return true;
 }

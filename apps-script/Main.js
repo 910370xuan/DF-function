@@ -210,7 +210,7 @@ function runBatch_(type, opts) {
     if (!built.groups.length) {
       var msg = type + '：今日無待出貨訂單' + (built.errors.length ? '（另有 ' + built.errors.length + ' 筆資料有誤，請看「系統訊息」欄）' : '') +
         '\n\n診斷：' + Core.describeDiagnosis(Core.diagnose(orders.rows, today), today);
-      if (!opts.manual || built.errors.length) notify_('【出貨】' + today + ' ' + type + '：今日無待出貨訂單', '<p>' + esc_(msg).replace(/\n/g, '<br>') + '</p>', []);
+      if (!opts.manual || built.errors.length) notifyQuiet_('【出貨】' + today + ' ' + type + '：今日無待出貨訂單', '<p>' + esc_(msg).replace(/\n/g, '<br>') + '</p>', []);
       return { ok: true, message: msg };
     }
 
@@ -262,12 +262,18 @@ function runBatch_(type, opts) {
       catch (e) { ledgerNote = '<p>⚠ 寫入庫存管理失敗，請手動登記：' + esc_(e && e.message || e) + '</p>'; }
     }
     // 工作台「一鍵列印」不寄信（PDF 直接開啟）；排程與其他入口照常寄出
-    if (!opts.noMail) notify_('【出貨】' + today + ' ' + type + ' ' + batchId + '：' + built.groups.length + ' 家店',
-      summaryHtml_(built, batchId, ss.getUrl()) + ledgerNote, attachments);
-    else if (ledgerNote) notify_('【出貨】' + today + ' ' + type + ' ' + batchId + '：主檔寫入結果', ledgerNote, []);
-    return { ok: true, message: type + ' ' + batchId + ' 完成：' + built.groups.length + ' 家店' + (opts.noMail ? '' : '，PDF 已寄到通知信箱'), batchId: batchId, inv: url(invPdf), lbl: url(lblPdf) };
+    // 單已經產好了：寄信失敗不能讓整批算失敗（否則會以為沒產單又重產），只回報原因
+    var mailError = '';
+    try {
+      if (!opts.noMail) notify_('【出貨】' + today + ' ' + type + ' ' + batchId + '：' + built.groups.length + ' 家店',
+        summaryHtml_(built, batchId, ss.getUrl()) + ledgerNote, attachments);
+      else if (/⚠/.test(ledgerNote)) notify_('【出貨】' + today + ' ' + type + ' ' + batchId + '：主檔寫入結果', ledgerNote, []);
+    } catch (e) { mailError = String(e && e.message || e); console.error(mailError); }
+    return { ok: true, batchId: batchId, inv: url(invPdf), lbl: url(lblPdf), mailError: mailError,
+      message: type + ' ' + batchId + ' 完成：' + built.groups.length + ' 家店' +
+        (mailError ? '；⚠ ' + mailError + '，PDF 可直接開啟列印' : opts.noMail ? '' : '，PDF 已寄到 ' + notifyTo_()) };
   } catch (err) {
-    notify_('【出貨】產單失敗', '<p>' + type + ' 產單失敗，訂單狀態與單據編號都沒有變更。</p><pre>' + esc_(err && err.stack || err) + '</pre>', []);
+    try { notify_('【出貨】產單失敗', '<p>' + type + ' 產單失敗，訂單狀態與單據編號都沒有變更。</p><pre>' + esc_(err && err.stack || err) + '</pre>', []); } catch (x) { console.error(x); }
     throw err;
   } finally {
     tmpSheets.forEach(function (s) { try { ss.deleteSheet(s); } catch (e) { /* 已刪除 */ } });
@@ -1012,9 +1018,30 @@ function setupCore_() {
 
 /* ───────────── 通知 ───────────── */
 
+/** 通知信箱：可填多個（逗號、頓號、分號、空白分隔都可以） */
+function notifyTo_() {
+  var list = String(readConfig_()['通知Email'] || '').split(/[\s,，、;；]+/).filter(function (x) { return /@/.test(x); });
+  return list.length ? list.join(',') : Session.getEffectiveUser().getEmail();
+}
+
+/** 提醒類的信：寄不出去只記錄，不中斷訊息整理或排程 */
+function notifyQuiet_(subject, html, attachments) {
+  try { notify_(subject, html, attachments); return true; } catch (e) { console.error(e && e.message || e); return false; }
+}
+
 function notify_(subject, html, attachments) {
-  var to = String(readConfig_()['通知Email'] || '').trim() || Session.getEffectiveUser().getEmail();
-  MailApp.sendEmail({ to: to, subject: subject, htmlBody: html, attachments: attachments, name: '華暉出貨自動化' });
+  var to = notifyTo_();
+  try {
+    MailApp.sendEmail({ to: to, subject: subject, htmlBody: html, attachments: attachments, name: '華暉出貨自動化' });
+  } catch (e) {
+    var msg = String(e && e.message || e);
+    var left = -1;
+    try { left = MailApp.getRemainingDailyQuota(); } catch (x) { /* 讀不到額度 */ }
+    if (left === 0 || /too many times|額度|quota/i.test(msg)) throw new Error('寄信失敗：今天的寄信額度已用完（Google 每天約可寄 100 封，明天會恢復）');
+    if (/invalid email|無效/i.test(msg)) throw new Error('寄信失敗：通知Email「' + to + '」格式不正確，請到「設定」修正');
+    if (/permission|授權|authoriz/i.test(msg)) throw new Error('寄信失敗：還沒授權寄信，請從選單執行任一功能並按「允許」');
+    throw new Error('寄信失敗（收件人 ' + to + '）：' + msg);
+  }
 }
 
 function summaryHtml_(built, batchId, url) {
