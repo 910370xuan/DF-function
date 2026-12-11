@@ -431,12 +431,10 @@ function printPdf(w, b, kind) {
   if (!url) { w.close(); return toast('這個批次沒有' + (kind === 'lbl' ? '貨運單' : '出貨單'), true); }
   call('wbPdf', { url: url }).then(function (r) {
     var title = (kind === 'lbl' ? '貨運單 ' : '出貨單 ') + (b.batchId || b.id || '');
+    // 列印視窗：把 PDF 每一頁畫成圖片放在一般網頁上，再叫出列印畫面（不依賴 Chrome 內建的 PDF 檢視器）
+    var tpl = $('print-tpl').innerHTML.replace('__TITLE__', esc(title)).replace('__B64__', r.b64);
     w.document.open();
-    w.document.write('<!doctype html><html><head><meta charset="utf-8"><title>' + esc(title) + '</title>' +
-      '<style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%}</style></head><body><iframe id="f"></iframe><script>' +
-      '(function(){var s=atob("' + r.b64 + '"),a=new Uint8Array(s.length);for(var i=0;i<s.length;i++)a[i]=s.charCodeAt(i);' +
-      'var f=document.getElementById("f");f.onload=function(){setTimeout(function(){try{f.contentWindow.focus();f.contentWindow.print();}catch(e){window.print();}},500);};' +
-      'f.src=URL.createObjectURL(new Blob([a],{type:"application/pdf"}));})();<\/script></body></html>');
+    w.document.write('<!doctype html>' + tpl);
     w.document.close();
   }).catch(function (e) {
     // 叫不出列印畫面時，退回直接開啟 PDF（按右上角印表機圖示列印）
@@ -557,4 +555,76 @@ TIMER = setInterval(function () {
   refresh();
 }, 180000);
 </script>
+<template id="print-tpl"><!doctype html><html><head><meta charset="utf-8"><title>__TITLE__</title>
+<style id="pg">@page{size:A4;margin:0}</style>
+<style>
+body{margin:0;background:#525659;font-family:"Microsoft JhengHei","PingFang TC",sans-serif}
+#bar{position:sticky;top:0;z-index:2;background:#1f2937;color:#fff;padding:10px 16px;display:flex;gap:14px;align-items:center}
+#bar button{font-size:18px;font-weight:700;padding:10px 26px;border:0;border-radius:8px;background:#16a34a;color:#fff;cursor:pointer}
+#bar button:disabled{background:#6b7280;cursor:wait}
+#bar .alt{background:#374151;font-size:14px;font-weight:400;padding:8px 14px}
+#pages img{display:block;margin:12px auto;background:#fff;box-shadow:0 2px 8px rgba(0,0,0,.4)}
+#pages iframe{border:0;width:100%;height:calc(100vh - 60px)}
+@media print{#bar{display:none}body{background:#fff}#pages img{margin:0;box-shadow:none;break-after:page}#pages img:last-child{break-after:auto}}
+</style>
+</head><body>
+<div id="bar"><button id="go" disabled onclick="window.print()">🖨 列印</button><span id="msg">準備列印畫面中…</span><span style="flex:1"></span><button class="alt" id="raw">用 PDF 開啟</button></div>
+<div id="pages"></div>
+<script>
+(function () {
+  var s = atob("__B64__"), data = new Uint8Array(s.length);
+  for (var i = 0; i < s.length; i++) data[i] = s.charCodeAt(i);
+  var blobUrl = URL.createObjectURL(new Blob([data], { type: "application/pdf" }));
+  var go = document.getElementById("go"), msg = document.getElementById("msg"), box = document.getElementById("pages");
+  document.getElementById("raw").onclick = function () { location.href = blobUrl; };
+  function ready(text) { go.disabled = false; msg.textContent = text; setTimeout(function () { window.focus(); window.print(); }, 400); }
+  function fallback() {
+    // 畫不出來時改用 PDF 檢視器顯示：按上面的「列印」或 PDF 右上角的印表機圖示
+    box.innerHTML = '<iframe id="f"></iframe>';
+    var f = document.getElementById("f");
+    f.onload = function () { msg.textContent = "如果沒有跳出列印畫面，請按上面的「列印」"; };
+    f.src = blobUrl;
+    go.disabled = false;
+    go.onclick = function () { try { f.contentWindow.focus(); f.contentWindow.print(); } catch (e) { location.href = blobUrl; } };
+  }
+  // 載入畫 PDF 的程式庫；8 秒內沒載入就改用 PDF 檢視器
+  var done = false, sc = document.createElement("script");
+  var timer = setTimeout(function () { if (!done) { done = true; fallback(); } }, 8000);
+  sc.onload = function () { if (done) return; done = true; clearTimeout(timer); if (window.pdfjsLib) render(); else fallback(); };
+  sc.onerror = function () { if (done) return; done = true; clearTimeout(timer); fallback(); };
+  sc.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+  document.head.appendChild(sc);
+  function render() {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+  pdfjsLib.getDocument({ data: data.slice() }).promise.then(function (pdf) {
+    var n = pdf.numPages, k = 0, sized = false;
+    function next() {
+      k++;
+      if (k > n) {
+        var imgs = box.querySelectorAll("img"), left = imgs.length;
+        imgs.forEach(function (im) { if (im.complete) left--; else im.onload = function () { if (--left === 0) ready("共 " + n + " 頁，選好印表機按「列印」"); }; });
+        if (left === 0) ready("共 " + n + " 頁，選好印表機按「列印」");
+        return;
+      }
+      msg.textContent = "準備第 " + k + " / " + n + " 頁…";
+      pdf.getPage(k).then(function (page) {
+        var wMm = (page.view[2] - page.view[0]) * 25.4 / 72, hMm = (page.view[3] - page.view[1]) * 25.4 / 72;
+        if (!sized) { document.getElementById("pg").textContent = "@page{size:" + wMm.toFixed(1) + "mm " + hMm.toFixed(1) + "mm;margin:0}"; sized = true; }
+        var vp = page.getViewport({ scale: 3 }), c = document.createElement("canvas");
+        c.width = vp.width; c.height = vp.height;
+        return page.render({ canvasContext: c.getContext("2d"), viewport: vp }).promise.then(function () {
+          var im = new Image();
+          im.style.width = wMm + "mm"; im.style.height = hMm + "mm";
+          im.src = c.toDataURL("image/png");
+          box.appendChild(im);
+          next();
+        });
+      }).catch(fallback);
+    }
+    next();
+  }).catch(fallback);
+  }
+})();
+</script>
+</body></html></template>
 </body></html>
