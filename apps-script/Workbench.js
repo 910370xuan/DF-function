@@ -431,7 +431,7 @@ function wbCustomerNonDealer(p) {
 /** 產生補單：p.mail=true 寄到通知信箱；false 只產生 PDF，由工作台直接開啟列印 */
 function wbSupplement(p) {
   var mail = !p || p.mail !== false;
-  var res = runBatch_('補單', { manual: true, noMail: !mail });
+  var res = runBatch_('補單', { manual: true, noMail: !mail, stores: p && p.store ? [String(p.store)] : null });
   if (res && res.ok === false) throw new Error(res.message);
   return { message: res && res.message ? res.message : '完成', inv: res && res.inv || '', lbl: res && res.lbl || '', batchId: res && res.batchId || '', mailError: res && res.mailError || '' };
 }

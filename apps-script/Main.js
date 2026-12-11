@@ -211,6 +211,8 @@ function runBatch_(type, opts) {
       eligible: splitList_(cfg['10+1適用型號']), giftExcept: Core.parseGiftExcept(cfg['10+1例外'])
     });
     writeRowMessages_(orders, built.errors);
+    // 工作台「單一店家列印」：只產這幾家
+    if (opts.stores && opts.stores.length) built.groups = built.groups.filter(function (g) { return opts.stores.indexOf(g.store) >= 0; });
 
     if (!built.groups.length) {
       var msg = type + '：今日無待出貨訂單' + (built.errors.length ? '（另有 ' + built.errors.length + ' 筆資料有誤，請看「系統訊息」欄）' : '') +

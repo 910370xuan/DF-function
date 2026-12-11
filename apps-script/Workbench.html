@@ -261,9 +261,23 @@ function confirmOrder(i) {
   var shipVal = ship.value;
   // 主批次時間（10:00）之後確認、今天要出的單：寫入完成後跳到補單，一鍵列印或寄送
   var jump = o.sheet === '出貨清單' && D.afterMain && shipVal <= D.today;
-  work(el, 'wbConfirmOrder', { sheet: o.sheet, store: store.value.trim(), ship: ship.value, items: items, removed: removed },
-    function () {}, function () { undoOrder(o, ids); }, o).then(function () {
-    if (jump && o._done && !DIRTY) { TAB = 'sup'; saveTab(); refresh(true); }
+  var storeName = store.value.trim(), local = null;
+  var p = work(el, 'wbConfirmOrder', { sheet: o.sheet, store: storeName, ship: ship.value, items: items, removed: removed },
+    function () {}, function () { undoOrder(o, ids); }, o);
+  if (jump) {
+    // 不等伺服器：先把這家店放進補單、馬上切過去；寫入完成後再在背後更新
+    local = { store: storeName, pending: true, lines: items.map(function (x) { return x.product + ' × ' + x.qty + (Number(x.pin8) ? '（8pin ' + x.pin8 + '）' : ''); }) };
+    D.supplement.groups.push(local);
+    TAB = 'sup'; saveTab(); render();
+  }
+  p.then(function () {
+    if (!local) return;
+    if (o._done) { local.pending = false; refresh(); }
+    else { // 寫入失敗：拿掉剛剛放進去的店家，回到確認訂單
+      D.supplement.groups.splice(D.supplement.groups.indexOf(local), 1);
+      TAB = 'orders'; saveTab(); render();
+    }
+    if (TAB === 'sup') render();
   });
 }
 
@@ -435,13 +449,34 @@ function renderSup() {
   if (D.trial) h += '<p class="hint">試跑模式：「LINE試跑」的訂單不會出現在這裡，只有「出貨清單」的訂單會產單。</p>';
   var errs = s.errors.length ? '<div class="card"><div class="why">以下資料有誤，不會產單：\n' + esc(s.errors.join('\n')) + '</div></div>' : '';
   if (!s.groups.length) return h + lastCard() + errs + (LAST ? '' : empty('目前沒有要補印的訂單'));
-  return h + lastCard() + errs + '<div class="card" id="supcard">' + s.groups.map(function (g) {
-    return '<div style="margin-bottom:10px"><b>' + esc(g.store) + '</b><ul class="list">' + g.lines.map(function (l) { return '<li>' + esc(l) + '</li>'; }).join('') + '</ul></div>';
+  return h + lastCard() + errs + '<div class="card" id="supcard">' + s.groups.map(function (g, i) {
+    return '<div style="display:flex;gap:10px;align-items:flex-start;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid #eee"><div style="flex:1"><b>' + esc(g.store) + '</b>' +
+      (g.pending ? ' <span class="meta">（寫入中…）</span>' : '') +
+      '<ul class="list">' + g.lines.map(function (l) { return '<li>' + esc(l) + '</li>'; }).join('') + '</ul></div>' +
+      '<button class="btn" ' + (g.pending ? 'disabled title="訂單寫入中，請稍候"' : '') + ' onclick="printStore(' + i + ')">🖨 列印</button></div>';
   }).join('') + '<p class="meta">共 ' + s.groups.length + ' 家店。只有一單要直接手打：到出貨清單把狀態改成「已手打」。</p></div>';
+}
+
+/** 只產這一家店的補單，產好直接開啟出貨單 PDF */
+function printStore(i) {
+  var g = D.supplement.groups[i];
+  if (!g || g.pending) return;
+  if (!confirm('產生「' + g.store + '」的補單並開啟 PDF 列印？')) return;
+  var w = window.open('', '_blank');
+  if (w) w.document.write('<p style="font-family:sans-serif">產生出貨單中，請稍候…</p>');
+  BUSY++;
+  toast('產生「' + g.store + '」的出貨單中…');
+  call('wbSupplement', { mail: false, store: g.store }).then(function (r) {
+    BUSY--; LAST = r; LAST.mailed = false;
+    if (w) { if (r.inv) w.location.href = r.inv; else w.close(); }
+    D.supplement.groups.splice(D.supplement.groups.indexOf(g), 1);
+    toast(r.message, !!r.mailError); render(); refresh();
+  }).catch(function (e) { BUSY--; if (w) w.close(); toast(e, true); });
 }
 
 /** mail=false：產單後直接開啟出貨單 PDF；mail=true：產單並寄到信箱 */
 function supplement(mail) {
+  if (D.supplement.groups.some(function (g) { return g.pending; })) return toast('剛確認的訂單還在寫入，請過幾秒再按', true);
   if (!confirm(mail ? '產生 ' + pendingSup() + ' 家店的補單，並把 PDF 寄到信箱？' : '產生 ' + pendingSup() + ' 家店的補單並開啟 PDF 列印？')) return;
   // 先開空白分頁（瀏覽器只允許在按下按鈕的當下開新分頁），產好再導到 PDF
   var w = mail ? null : window.open('', '_blank');
