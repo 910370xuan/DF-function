@@ -1128,7 +1128,7 @@ function notify_(subject, html, attachments) {
     if (left === 0 || /too many times|額度|quota/i.test(msg)) throw new Error('寄信失敗：今天的寄信額度已用完（Google 每天約可寄 100 封，明天會恢復）');
     if (/invalid email|無效/i.test(msg)) throw new Error('寄信失敗：通知Email「' + to + '」格式不正確，請到「設定」修正');
     if (/permission|授權|authoriz/i.test(msg)) throw new Error('寄信失敗：還沒授權寄信，請從選單執行任一功能並按「允許」');
-    throw new Error('寄信失敗（收件人 ' + to + '）：' + msg);
+    throw new Error('寄信失敗（收件人 ' + to + (left >= 0 ? '，今天還可寄 ' + left + ' 封' : '') + '）：' + msg);
   }
 }
 
