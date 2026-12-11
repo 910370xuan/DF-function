@@ -135,6 +135,8 @@ function tick() {
   var hm = Utilities.formatDate(now, TZ, 'HH:mm');
   var props = PropertiesService.getScriptProperties();
   try { processLine_(false); } catch (err) { console.error('LINE 訊息處理失敗', err); }
+  MEMO = {};
+  wbWarm_(); // 先把工作台的資料讀好放快取，打開就不用等
   if (!Core.isShippingDay(today, readHolidays_(), truthy_(cfg['週六出貨']))) return;
 
   if (hm >= cfg['主批次時間'] && props.getProperty('archiveDone') !== today) {
@@ -552,10 +554,10 @@ function setConfig_(key, value) {
   sh.appendRow([key, value, '']);
 }
 
-function readOrders_() {
+function readOrders_(prefetched) {
   var sh = mustSheet_(SHEET.ORDERS);
-  var n = sh.getLastRow() - 1;
-  var data = n > 0 ? sh.getRange(2, 1, n, ORDER_HEADERS.length).getValues() : [];
+  var data = prefetched || (sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, ORDER_HEADERS.length).getValues() : []);
+  var n = data.length;
   var changedIds = false;
   var rows = data.map(function (r, i) {
     if (!r[COL['訂單ID']] && r[COL['店家']]) { r[COL['訂單ID']] = Utilities.getUuid().slice(0, 8); changedIds = true; }

@@ -16,29 +16,55 @@ function menuWorkbench() {
 /* ───────────── 讀取 ───────────── */
 
 function wbData() {
+  var t0 = Date.now(), last = t0, perf = [];
+  function lap(name) { var n = Date.now(); perf.push([name, n - last]); last = n; }
   var cfg = readConfig_();
   var today = fmtDate_(new Date());
   var names = wbBindNames_();
-  var orders = wbOrders_(names);
-  var binds = wbBindings_();
-  var custs = wbCustomers_();
-  var sup = wbSupplementList_(today);
-  return {
+  var orders = wbOrders_(names); lap('待確認訂單');
+  var binds = wbBindings_(); lap('確認店家');
+  var custs = wbCustomers_(); lap('新客戶');
+  var sup = wbSupplementList_(today); lap('補單');
+  var stores = readVendorNames_(), products = readProducts_(), combos = readCombos_(), pays = wbPays_(); lap('廠商與型號');
+  var overview = wbOverview_(today); lap('今日概況');
+  var now = Utilities.formatDate(new Date(), TZ, 'HH:mm');
+  var d = {
     today: today,
-    now: Utilities.formatDate(new Date(), TZ, 'HH:mm'),
+    now: now,
     trial: truthy_(cfg['試跑模式']),
     mainDone: PropertiesService.getScriptProperties().getProperty('mainDone') === today,
-    afterMain: Utilities.formatDate(new Date(), TZ, 'HH:mm') >= String(cfg['主批次時間'] || '10:00'),
-    stores: readVendorNames_(),
-    products: readProducts_(),
-    combos: readCombos_(),
-    pays: wbPays_(),
-    orders: orders,
-    bindings: binds,
-    customers: custs,
-    supplement: sup,
-    overview: wbOverview_(today)
+    afterMain: now >= String(cfg['主批次時間'] || '10:00'),
+    stores: stores, products: products, combos: combos, pays: pays,
+    orders: orders, bindings: binds, customers: custs, supplement: sup, overview: overview,
+    perf: { total: Date.now() - t0, parts: perf }
   };
+  try {
+    var json = JSON.stringify(d);
+    if (json.length < 95000) CacheService.getScriptCache().put('wbData', json, 1800);
+  } catch (e) { console.error(e); }
+  console.log('工作台讀取 ' + d.perf.total + 'ms：' + perf.map(function (x) { return x[0] + ' ' + x[1]; }).join('、'));
+  return d;
+}
+
+/** 開啟工作台時先顯示上次讀好的資料（幾乎不用等），再在背後更新 */
+function wbCached() {
+  try { var j = CacheService.getScriptCache().get('wbData'); return j ? JSON.parse(j) : null; } catch (e) { return null; }
+}
+
+/** 由每 5 分鐘的排程先讀好，打開工作台時就有資料 */
+function wbWarm_() {
+  var hm = Utilities.formatDate(new Date(), TZ, 'HH:mm');
+  if (hm < '07:30' || hm > '18:30') return;
+  try { wbData(); } catch (e) { console.error('工作台預讀失敗', e); }
+}
+
+/** 同一次讀取裡，出貨清單／LINE試跑只讀一次 */
+function wbSheetValues_(name) {
+  return memo_('wbvals|' + name, function () {
+    var sh = SpreadsheetApp.getActive().getSheetByName(name);
+    if (!sh || sh.getLastRow() < 2) return [];
+    return sh.getRange(2, 1, sh.getLastRow() - 1, ORDER_HEADERS.length).getValues();
+  });
 }
 
 function wbDateStr_(d) {
@@ -59,9 +85,7 @@ function wbOrders_(names) {
   var ss = SpreadsheetApp.getActive();
   var cards = [], byKey = {};
   [SHEET.ORDERS, LINE_SHEET.TRIAL].forEach(function (name) {
-    var sh = ss.getSheetByName(name);
-    if (!sh || sh.getLastRow() < 2) return;
-    sh.getRange(2, 1, sh.getLastRow() - 1, ORDER_HEADERS.length).getValues().forEach(function (r) {
+    wbSheetValues_(name).forEach(function (r) {
       if (WB_PENDING.indexOf(String(r[COL['狀態']]).trim()) < 0 || !r[COL['訂單ID']]) return;
       var src = String(r[COL['來源']] || '');
       var key = name + '|' + (src.indexOf('LINE|') === 0 ? src : r[COL['訂單ID']]);
@@ -100,7 +124,9 @@ function wbBindings_() {
   // 訊息紀錄很大：只有在有待確認的帳號時才讀
   var open = rows.some(function (r) { return r[0] && r[BIND_OK - 1] !== true && r[6] !== true; });
   if (open && log && log.getLastRow() > 1) {
-    log.getRange(2, 1, log.getLastRow() - 1, LOG_COL['狀態'] + 1).getValues().forEach(function (r) {
+    // 只看最近 1500 則（等待中的訊息都是最近的），不讀整張
+    var from = Math.max(2, log.getLastRow() - 1499);
+    log.getRange(from, 1, log.getLastRow() - from + 1, LOG_COL['狀態'] + 1).getValues().forEach(function (r) {
       if (r[LOG_COL['狀態']] !== PARKED) return;
       var c = r[LOG_COL['對話ID（個人或群組）']];
       parked[c] = parked[c] || [];
@@ -147,7 +173,7 @@ function wbPays_() {
 /** 今天要出、還沒產單的訂單（主批次後就是「補單」） */
 function wbSupplementList_(today) {
   var cfg = readConfig_();
-  var built = Core.buildGroups(readOrders_().rows, {
+  var built = Core.buildGroups(readOrders_(wbSheetValues_(SHEET.ORDERS).map(function (r) { return r.slice(); })).rows, {
     today: today, vendors: readVendorNames_(), products: readProducts_(), eligible: splitList_(cfg['10+1適用型號']), giftExcept: Core.parseGiftExcept(cfg['10+1例外'])
   });
   return {
@@ -169,15 +195,12 @@ function wbOverview_(today) {
     });
   }
   var counts = { ready: 0, done: 0 };
-  var osh = ss.getSheetByName(SHEET.ORDERS);
-  if (osh && osh.getLastRow() > 1) {
-    osh.getRange(2, 1, osh.getLastRow() - 1, ORDER_HEADERS.length).getValues().forEach(function (r) {
-      var ds = wbDateStr_(r[COL['出貨日']]);
-      if (ds !== today) return;
-      if (r[COL['狀態']] === '待出貨') counts.ready++;
-      if (r[COL['狀態']] === '已產單' || r[COL['狀態']] === '已出貨') counts.done++;
-    });
-  }
+  wbSheetValues_(SHEET.ORDERS).forEach(function (r) {
+    var ds = wbDateStr_(r[COL['出貨日']]);
+    if (ds !== today) return;
+    if (r[COL['狀態']] === '待出貨') counts.ready++;
+    if (r[COL['狀態']] === '已產單' || r[COL['狀態']] === '已出貨') counts.done++;
+  });
   return { batches: batches, counts: counts };
 }
 

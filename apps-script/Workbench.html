@@ -99,20 +99,35 @@ function toast(msg, isErr, undo) {
   t._h = setTimeout(function () { t.style.display = 'none'; }, undo ? 8000 : (isErr ? 7000 : 3500));
 }
 
+var LOADING = 0;
 function refresh(manual) {
   if ((BUSY || DIRTY) && !manual) return; // 有人正在填寫就不自動更新，避免蓋掉
-  if (manual) $('main').innerHTML = '<div class="load">讀取中…</div>';
+  if (!D) $('main').innerHTML = '<div class="load">讀取中…</div>';
+  LOADING++; stamp();
   call('wbData').then(function (d) {
-    D = d;
-    $('dl-stores').innerHTML = d.stores.map(function (s) { return '<option value="' + esc(s) + '">'; }).join('');
-    render();
-  }).catch(function (e) { $('main').innerHTML = '<div class="empty"><b>⚠</b>讀取失敗：' + esc(e) + '</div>'; });
+    LOADING--;
+    // 讀取期間有人開始填寫或按了按鈕，就先不蓋掉畫面，等下一次
+    if ((BUSY || DIRTY) && !manual && D) { stamp(); return; }
+    show(d);
+  }).catch(function (e) {
+    LOADING--; stamp();
+    if (!D) $('main').innerHTML = '<div class="empty"><b>⚠</b>讀取失敗：' + esc(e) + '</div>'; else toast('更新失敗：' + e, true);
+  });
+}
+function show(d) {
+  D = d;
+  $('dl-stores').innerHTML = d.stores.map(function (s) { return '<option value="' + esc(s) + '">'; }).join('');
+  render();
+}
+function stamp() {
+  if (!D) return;
+  $('stamp').textContent = (LOADING ? '更新中…（目前顯示 ' + D.now + ' 的資料）' : '更新於 ' + D.now) + (D.trial ? '｜試跑模式' : '');
 }
 
 function counts() {
   var c = { orders: live(D.orders).length, binds: live(D.bindings).length, custs: live(D.customers).length, sup: D.mainDone ? D.supplement.groups.length : 0 };
   Object.keys(c).forEach(function (k) { var el = $('n-' + k); el.textContent = c[k]; el.className = 'badge' + (c[k] ? ' hot' : ''); });
-  $('stamp').textContent = '更新於 ' + D.now + (D.trial ? '｜試跑模式' : '');
+  stamp();
 }
 
 function render() {
@@ -457,6 +472,8 @@ function renderToday() {
       '<span class="meta">' + esc(b.stores) + ' 家店｜' + esc(b.nos) + '</span><span class="sp" style="flex:1"></span>' +
       '<span class="meta">' + pdfLinks(b) + '</span></div>';
   }).join('');
+  if (D.perf) h += '<p class="meta" style="margin-top:14px">讀取耗時 ' + (D.perf.total / 1000).toFixed(1) + ' 秒：' +
+    D.perf.parts.map(function (x) { return esc(x[0]) + ' ' + (x[1] / 1000).toFixed(1); }).join('、') + '</p>';
   return h + '</div>';
 }
 
@@ -466,7 +483,9 @@ function processLine(btn) {
     .then(function () { btn.disabled = false; btn.textContent = '📥 立刻整理 LINE 訊息'; });
 }
 
-refresh(true);
+// 先顯示快取（排程每 5 分鐘先讀好的），再在背後讀最新的
+call('wbCached').then(function (d) { if (d && !D) show(d); }).catch(function () {});
+refresh();
 // 每 3 分鐘自動更新（正在輸入或處理中就跳過，避免蓋掉還沒按確認的修改）
 TIMER = setInterval(function () {
   var a = document.activeElement;
