@@ -443,14 +443,6 @@ function wbMailBatch(p) {
   return '已把 ' + r[0] + ' 的 PDF 寄到 ' + notifyTo_();
 }
 
-/** 列印用：把出貨單或貨運單 PDF 傳給工作台，在新視窗直接叫出列印畫面 */
-function wbPdf(p) {
-  var id = wbFileId_(p && p.url);
-  if (!id) throw new Error('找不到 PDF 檔案');
-  var blob = DriveApp.getFileById(id).getBlob();
-  return { name: blob.getName(), b64: Utilities.base64Encode(blob.getBytes()) };
-}
-
 function wbFileId_(url) {
   var m = String(url || '').match(/\/d\/([\w-]{10,})|[?&]id=([\w-]{10,})/);
   return m ? (m[1] || m[2]) : '';
