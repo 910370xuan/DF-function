@@ -376,3 +376,18 @@ test('括號數量、8P 寫法、GPB*2000：電力盒 8pin 4 個＋4pin 1 個合
   // 8PCS 不是 8pin
   assert.deepStrictEqual(Parser.parse('GPB-2000 8PCS').items.map(i => i.product + '*' + i.qty + '/' + i.pin8), ['GPB-2000*8/0']);
 });
+
+test('一則訊息多個品項都要抓到（試跑實例）', () => {
+  const s = (t) => Parser.parse(t, { today: '2026-12-07' }).items.map(i => i.product + '*' + i.qty + (i.pin8 ? '/8p' + i.pin8 : ''));
+  assert.deepStrictEqual(s('2000s    —1顆\n2000A—-2顆\n方型電池一顆'), ['GPB-2000S*1', 'GPB-2000A*2', 'GPB-3600*1']);
+  assert.deepStrictEqual(s('您好，我要直流電力盒  4pin的1組\nGPB2000A小電池 2顆'), ['DCB-6000*1', 'GPB-2000A*2']);
+  // pin 分配行不另外加訂
+  assert.deepStrictEqual(s('要訂貨：\n10組GPB*2000小電（不需要小工具）\n\n20組直流電力盒\n4pin：16\n8pin：4'), ['GPB-2000*10', 'DCB-6000*20/8p4']);
+  assert.deepStrictEqual(s('電力盒5個 其中8pin 4個'), ['DCB-6000*5/8p4']);
+  assert.deepStrictEqual(s('我要訂購~10科直流'), ['DCB-6000*10']);
+  // 幫兩家分店訂：品項都抓到，但要人確認分開出貨
+  const j = Parser.parse('南崁店-\n87424841/傑克電動車業\n2000A備用電池*11無工具\n\n內壢店-\n95015398/傑克車業\n2000備用電池*11無工具', { today: '2026-12-14' });
+  assert.deepStrictEqual(j.items.map(i => i.product + '*' + i.qty), ['GPB-2000A*11', 'GPB-2000*11']);
+  assert.ok(j.reasons.some(x => /多個店家/.test(x)));
+  assert.strictEqual(j.kind, 'unclear');
+});

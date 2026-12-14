@@ -507,13 +507,18 @@ function handleSegment_(seg, ctx, log) {
       } else {
         reasons.push('型號依' + sug.why + '推測：' + sug.product + '，請確認');
       }
+    } else if (res.vague.small) {
+      // 沒有歷史可查：「小電池／備用電池」先填一般款，避免這個品項整個漏掉
+      items = items.concat([{ product: 'GPB-2000', qty: res.vague.qty, pin8: 0 }]);
+      inferred = true;
+      reasons.push('這家店沒有歷史訂單可參考，「' + res.vague.qty + ' 個小電池」暫填 GPB-2000，請確認型號');
     } else {
       reasons.push('這家店沒有歷史訂單可參考，請確認型號');
     }
   }
   // 還是判斷不了（沒有品項、或有圖片）才交給 Claude
   var aiUsed = false;
-  if (kind === 'unclear' && truthy_(cfg['AI判讀']) && (!items.length || images.length)) {
+  if (kind === 'unclear' && truthy_(cfg['AI判讀']) && (!items.length || images.length || (res.missing && res.missing.length))) { // 有品項沒數量也交給 AI，避免多品項只抓到一項
     aiUsed = true;
     var ai = askClaude_(text, images, ctx, store);
     if (ai.error) {
@@ -997,6 +1002,7 @@ var AI_SYSTEM_PROMPT = [
   '只根據訊息與圖片中明確寫出的內容抽取品項與數量，不要猜測；不確定的地方寫進 concerns，由客服確認。',
   '規則：',
   '- 品項只能從提供的型號清單中選擇。',
+  '- 訊息裡訂的每一種品項都要列出來，不要只列第一個；同型號不同 pin 數合併成一項，數量為總數，8pin 的數量填進 pin8。',
   '- 「10+1」代表訂 10 個，贈品由系統另外計算，數量填 10，不要自己加 1。',
   '- DCB-6000 沒寫 pin 數就是 4pin，pin8 填 0；明確寫 8pin 的數量才填進 pin8。',
   '- 「不需工具／不用工具」是備註，不是訂購工具；「工具」指小電池工具組。',

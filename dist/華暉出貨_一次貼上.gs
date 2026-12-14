@@ -1,6 +1,6 @@
 /* 華暉出貨自動化：請整份貼進 Apps Script 的 Code.gs（取代原本內容）。由 scripts/bundle.js 產生，請勿手改。 */
 
-var APP_VERSION = '2026-12-14 06:40';
+var APP_VERSION = '2026-12-14 09:53';
 
 /**
  * 純邏輯（不呼叫任何 Google 服務），Apps Script 與 Node 測試共用。
@@ -474,13 +474,14 @@ var Parser = (function () {
   var DEFAULT_ALIASES = [
     ['GPB-2000A', 'GPB-2000A'], ['A款', 'GPB-2000A'], ['2000A', 'GPB-2000A'],
     ['GPB-2000S', 'GPB-2000S'], ['S款', 'GPB-2000S'], ['2000S', 'GPB-2000S'],
+    ['GPB2000A', 'GPB-2000A'], ['GPB2000S', 'GPB-2000S'], ['GBP2000A', 'GPB-2000A'], ['GBP2000S', 'GPB-2000S'],
     ['GPB-2000', 'GPB-2000'], ['GPB2000', 'GPB-2000'], ['一般的', 'GPB-2000'], ['2000', 'GPB-2000'],
     ['GBP-2000A', 'GPB-2000A'], ['GBP-2000S', 'GPB-2000S'], ['GBP-2000', 'GPB-2000'], ['GBP2000', 'GPB-2000'],
     ['DCB-6000', 'DCB-6000'], ['DCB6000', 'DCB-6000'], ['GPB-6000', 'DCB-6000'], ['6000', 'DCB-6000'],
     ['直流電力盒', 'DCB-6000'], ['電力盒', 'DCB-6000'],
     ['直流', 'DCB-6000'], ['DC BOX', 'DCB-6000'], ['DCBOX', 'DCB-6000'],
     ['4PIN', 'DCB-6000', 4], ['8PIN', 'DCB-6000', 8], ['4P', 'DCB-6000', 4], ['8P', 'DCB-6000', 8],
-    ['GPB-3600', 'GPB-3600'], ['方形小電池', 'GPB-3600'], ['方形', 'GPB-3600'], ['鉛酸', 'GPB-3600'],
+    ['GPB-3600', 'GPB-3600'], ['方形小電池', 'GPB-3600'], ['方形', 'GPB-3600'], ['方型', 'GPB-3600'], ['鉛酸', 'GPB-3600'],
     ['飛絡力', 'Lite數位'], ['FL-1800', 'Lite數位'], ['LITE數位', 'Lite數位'],
     ['AL-1800', 'Lite類比'], ['LITE類比', 'Lite類比'], ['類比', 'Lite類比'],
     ['小電池工具組', '小電池工具組'], ['工具組', '小電池工具組'], ['工具', '小電池工具組']
@@ -488,7 +489,7 @@ var Parser = (function () {
 
   /** 只說「小電池」「小電」或只說 10+1：要查上一筆訂單 */
   var VAGUE_WORDS = ['小電池', '小電', '電池', '老樣子', '同上次', '一樣'];
-  var UNIT = '(?:顆|個|組|台|付|副|入|pcs|PCS|片)?';
+  var UNIT = '(?:顆|科|個|組|台|付|副|入|pcs|PCS|片)?'; // 科：顆的錯字（10科直流）
   // 只有真的需要人判斷的才列為待確認原因
   var SPECIAL_PATTERNS = [
     [/先不要|延後|暫停|晚點再寄|等我通知/, '要求延後出貨'],
@@ -500,7 +501,7 @@ var Parser = (function () {
   var MOD_ADD = /追加|多加|再加|加訂|另外再/;
   var MOD_CANCEL = /取消|不要了|先取消/;
   var WEEKDAY = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '日': 7, '天': 7 };
-  var VAGUE_DATE = /月底|月初|過幾天|改天|之後再|下週(?![一二三四五六日天])|下周(?![一二三四五六日天])|下禮拜(?![一二三四五六日天])|下星期(?![一二三四五六日天])/;  var NO_TOOL = /(不需|不須|不用|不要|免|無須|無需)(要)?(帶)?(小電池|小)?工具(組)?/g;
+  var VAGUE_DATE = /月底|月初|過幾天|改天|之後再|下週(?![一二三四五六日天])|下周(?![一二三四五六日天])|下禮拜(?![一二三四五六日天])|下星期(?![一二三四五六日天])/;  var NO_TOOL = /(不需|不須|不用|不要|免|無須|無需|無)(要)?(帶)?(小電池|小)?工具(組)?/g;
 
   var CN_DIGIT = { '零': 0, '〇': 0, '一': 1, '二': 2, '兩': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
   /** 中文數字（一～九十九、兩）轉阿拉伯數字；無法轉換回傳 NaN */
@@ -549,7 +550,11 @@ var Parser = (function () {
     m = rest.match(new RegExp('^\\s*\\(\\s*(\\d+)\\s*' + UNIT + '\\s*\\)')); // 8Pin 電力盒 (4)
     if (m) return Number(m[1]);
     m = rest.match(/^\s*[*X]?\s*(\d+)\s*$/);
-    return m ? Number(m[1]) : 0;
+    if (m) return Number(m[1]);
+    // 型號和數量中間夾了符號或「電池」等字：2000A—-2顆、4pin的1組、4pin：16、2000A備用電池*11
+    var stripped = rest.replace(/^[\s—–\-~:：的]*(?:小電池|備用電池|小電|備電|電池)?[\s—–\-~:：]*/, '');
+    if (stripped !== rest && stripped) return qtyAfter(stripped);
+    return 0;
   }
 
   /** 型號前面的數量：4個2000、20組4pin */
@@ -573,7 +578,7 @@ var Parser = (function () {
     var raw = normalize(text)
       .replace(/(\d+)\s*[搭送塔加]\s*1(?!\d)/g, '$1+1') // 10搭1、10送1、10塔1（錯字）＝10+1
       // 「十顆」「兩顆」等中文數量 → 數字（只轉後面接單位的，避免「一店」被改掉）
-      .replace(/([零〇一二兩两三四五六七八九十]{1,3})\s*(顆|個|組|台|付|副|片|入|盒|PCS)/g, function (all, n, u) {
+      .replace(/([零〇一二兩两三四五六七八九十]{1,3})\s*(顆|科|個|組|台|付|副|片|入|盒|PCS)/g, function (all, n, u) {
         var v = cnNumber(n);
         return isNaN(v) ? all : v + u;
       });
@@ -598,8 +603,8 @@ var Parser = (function () {
       if (hits.length) mentioned = true;
       if (!hits.length) {
         var vm = line.match(/(\d+)\s*\+\s*1/) || (VAGUE_WORDS.some(function (w) { return line.indexOf(w) >= 0; }) && line.match(new RegExp('(\\d+)\\s*' + UNIT))) ||
-          line.match(/^\D{0,6}?(\d+)\s*(?:顆|個|組|台|付|副|片|入|盒|PCS)/);
-        if (vm) { vagueQty += Number(vm[1]); vagueList.push(Number(vm[1])); if (/小電|電池/.test(line)) vagueSmall = true; } // 「小電池／備用電池／電池」＝GPB 系列，不會是直流電力盒
+          line.match(/^\D{0,6}?(\d+)\s*(?:顆|科|個|組|台|付|副|片|入|盒|PCS)/);
+        if (vm) { vagueQty += Number(vm[1]); vagueList.push(Number(vm[1])); if (/小電|電池|備電/.test(line)) vagueSmall = true; } // 「小電池／備用電池／電池」＝GPB 系列，不會是直流電力盒
         return;
       }
       // 同一行連續的 DCB 別名（例：4pin直流電力盒、4PIN 直流）視為同一個品項
@@ -608,7 +613,7 @@ var Parser = (function () {
         var last = groups[groups.length - 1];
         if (last && last.product === 'DCB-6000' && h.product === 'DCB-6000' &&
             /^[\s()的]*$/.test(line.slice(last.end, h.start))) {
-          last.end = h.end; if (h.pin) last.pin = h.pin;
+          last.end = h.end; if (h.pin) last.pin = h.pin; if (!h.pinOnly) last.pinOnly = false;
         } else {
           groups.push({ start: h.start, end: h.end, product: h.product, pin: h.pin, pinOnly: h.pinOnly });
         }
@@ -631,7 +636,7 @@ var Parser = (function () {
           noQty.push(g.product);
           return;
         }
-        items.push({ product: g.product, qty: qty, pin8: g.product === 'DCB-6000' && g.pin === 8 ? qty : 0 });
+        items.push({ product: g.product, qty: qty, pin8: g.product === 'DCB-6000' && g.pin === 8 ? qty : 0, pin: g.pin, pinOnly: !!g.pinOnly });
       });
     });
 
@@ -651,7 +656,20 @@ var Parser = (function () {
       noQty = [];
     }
     noQty.forEach(function (prod) { reasons.push('「' + prod + '」沒有數量'); });
+    var missing = noQty.slice();
 
+    // 「20組直流電力盒／4pin：16／8pin：4」：只寫 pin 的那幾行是前面總數的分配，不是另外加訂
+    var dcbTotal = 0, pinOnlySum = 0, pin8Split = 0;
+    items.forEach(function (it) {
+      if (it.product !== 'DCB-6000') return;
+      if (it.pinOnly) { pinOnlySum += it.qty; if (it.pin === 8) pin8Split += it.qty; }
+      else if (!it.pin) dcbTotal += it.qty;
+    });
+    if (dcbTotal && pinOnlySum && pinOnlySum <= dcbTotal) {
+      items = items.filter(function (it) { return !(it.product === 'DCB-6000' && it.pinOnly); });
+      var base = items.filter(function (it) { return it.product === 'DCB-6000' && !it.pin; })[0];
+      if (base) base.pin8 = pin8Split;
+    }
     // 合併同型號（DCB 的 4pin / 8pin 加總）
     var merged = [];
     items.forEach(function (it) {
@@ -660,6 +678,8 @@ var Parser = (function () {
     });
 
     SPECIAL_PATTERNS.forEach(function (p) { if (p[0].test(raw)) reasons.push(p[1]); });
+    // 一則訊息幫好幾家店（分店）訂貨：要分開出貨，請人確認
+    if ((raw.match(/(?<!\d)\d{8}(?!\d)/g) || []).length >= 2 || (raw.match(/店\s*[-－:：]/g) || []).length >= 2) reasons.push('訊息裡有多個店家或收件地址，請確認是否分開出貨');
 
     // 指定日期：能判斷就直接當出貨日，不能判斷才請客服確認
     var shipDate = '';
@@ -696,7 +716,7 @@ var Parser = (function () {
     if (modification === 'cancel' && kind === 'not_order') kind = 'unclear';
     if (recycle && merged.length) kind = 'recycle';
     return { kind: kind, items: merged, notes: unique(notes), reasons: unique(reasons), vague: vagueQty ? { qty: vagueQty, small: vagueSmall } : null,
-      shipDate: shipDate, priceCombo: priceCombo, modification: modification };
+      shipDate: shipDate, priceCombo: priceCombo, modification: modification, missing: missing };
   }
 
   /** 從歷史訂單找這家店最近一次的電池類品項，給「小電池」「幫我出10+1」當建議 */
@@ -2660,13 +2680,18 @@ function handleSegment_(seg, ctx, log) {
       } else {
         reasons.push('型號依' + sug.why + '推測：' + sug.product + '，請確認');
       }
+    } else if (res.vague.small) {
+      // 沒有歷史可查：「小電池／備用電池」先填一般款，避免這個品項整個漏掉
+      items = items.concat([{ product: 'GPB-2000', qty: res.vague.qty, pin8: 0 }]);
+      inferred = true;
+      reasons.push('這家店沒有歷史訂單可參考，「' + res.vague.qty + ' 個小電池」暫填 GPB-2000，請確認型號');
     } else {
       reasons.push('這家店沒有歷史訂單可參考，請確認型號');
     }
   }
   // 還是判斷不了（沒有品項、或有圖片）才交給 Claude
   var aiUsed = false;
-  if (kind === 'unclear' && truthy_(cfg['AI判讀']) && (!items.length || images.length)) {
+  if (kind === 'unclear' && truthy_(cfg['AI判讀']) && (!items.length || images.length || (res.missing && res.missing.length))) { // 有品項沒數量也交給 AI，避免多品項只抓到一項
     aiUsed = true;
     var ai = askClaude_(text, images, ctx, store);
     if (ai.error) {
@@ -3150,6 +3175,7 @@ var AI_SYSTEM_PROMPT = [
   '只根據訊息與圖片中明確寫出的內容抽取品項與數量，不要猜測；不確定的地方寫進 concerns，由客服確認。',
   '規則：',
   '- 品項只能從提供的型號清單中選擇。',
+  '- 訊息裡訂的每一種品項都要列出來，不要只列第一個；同型號不同 pin 數合併成一項，數量為總數，8pin 的數量填進 pin8。',
   '- 「10+1」代表訂 10 個，贈品由系統另外計算，數量填 10，不要自己加 1。',
   '- DCB-6000 沒寫 pin 數就是 4pin，pin8 填 0；明確寫 8pin 的數量才填進 pin8。',
   '- 「不需工具／不用工具」是備註，不是訂購工具；「工具」指小電池工具組。',
