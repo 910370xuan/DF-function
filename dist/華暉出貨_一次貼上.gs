@@ -1,6 +1,6 @@
 /* 華暉出貨自動化：請整份貼進 Apps Script 的 Code.gs（取代原本內容）。由 scripts/bundle.js 產生，請勿手改。 */
 
-var APP_VERSION = '2026-12-11 07:30';
+var APP_VERSION = '2026-12-14 06:40';
 
 /**
  * 純邏輯（不呼叫任何 Google 服務），Apps Script 與 Node 測試共用。
@@ -479,7 +479,7 @@ var Parser = (function () {
     ['DCB-6000', 'DCB-6000'], ['DCB6000', 'DCB-6000'], ['GPB-6000', 'DCB-6000'], ['6000', 'DCB-6000'],
     ['直流電力盒', 'DCB-6000'], ['電力盒', 'DCB-6000'],
     ['直流', 'DCB-6000'], ['DC BOX', 'DCB-6000'], ['DCBOX', 'DCB-6000'],
-    ['4PIN', 'DCB-6000', 4], ['8PIN', 'DCB-6000', 8],
+    ['4PIN', 'DCB-6000', 4], ['8PIN', 'DCB-6000', 8], ['4P', 'DCB-6000', 4], ['8P', 'DCB-6000', 8],
     ['GPB-3600', 'GPB-3600'], ['方形小電池', 'GPB-3600'], ['方形', 'GPB-3600'], ['鉛酸', 'GPB-3600'],
     ['飛絡力', 'Lite數位'], ['FL-1800', 'Lite數位'], ['LITE數位', 'Lite數位'],
     ['AL-1800', 'Lite類比'], ['LITE類比', 'Lite類比'], ['類比', 'Lite類比'],
@@ -500,7 +500,7 @@ var Parser = (function () {
   var MOD_ADD = /追加|多加|再加|加訂|另外再/;
   var MOD_CANCEL = /取消|不要了|先取消/;
   var WEEKDAY = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '日': 7, '天': 7 };
-  var VAGUE_DATE = /月底|月初|過幾天|改天|之後再|下週(?![一二三四五六日天])|下周(?![一二三四五六日天])|下禮拜(?![一二三四五六日天])|下星期(?![一二三四五六日天])/;  var NO_TOOL = /(不需|不須|不用|不要|免|無須|無需)(要)?(帶)?(小電池)?工具(組)?/g;
+  var VAGUE_DATE = /月底|月初|過幾天|改天|之後再|下週(?![一二三四五六日天])|下周(?![一二三四五六日天])|下禮拜(?![一二三四五六日天])|下星期(?![一二三四五六日天])/;  var NO_TOOL = /(不需|不須|不用|不要|免|無須|無需)(要)?(帶)?(小電池|小)?工具(組)?/g;
 
   var CN_DIGIT = { '零': 0, '〇': 0, '一': 1, '二': 2, '兩': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
   /** 中文數字（一～九十九、兩）轉阿拉伯數字；無法轉換回傳 NaN */
@@ -516,7 +516,8 @@ var Parser = (function () {
       .replace(/[！-～]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }) // 全形轉半形
       .replace(/　/g, ' ')
       .replace(/[×Ｘ]/g, 'x')
-      .toUpperCase();
+      .toUpperCase()
+      .replace(/\b(GPB|GBP|DCB)\s*[*X]\s*(2000|3600|6000)/g, '$1-$2'); // GPB*2000：型號中間多了 *
   }
 
   function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
@@ -527,13 +528,15 @@ var Parser = (function () {
     var taken = [], hits = [];
     sorted.forEach(function (a) {
       var key = normalize(a.alias);
-      var re = new RegExp(/^\d+$/.test(key) ? '(?<![\\d\\-$])' + escapeRe(key) + '(?![\\dA-Z元塊])' : escapeRe(key), 'g');
+      var re = new RegExp(/^\d+$/.test(key) ? '(?<![\\d\\-$])' + escapeRe(key) + '(?![\\dA-Z元塊])'
+        : /^[48]P$/.test(key) ? '(?<![\\dA-Z])' + key + '(?![A-Z])' // 8P*4；不要吃到 8PCS、18P
+        : escapeRe(key), 'g');
       var m;
       while ((m = re.exec(line))) {
         var s = m.index, e = s + m[0].length;
         if (taken.some(function (t) { return s < t[1] && e > t[0]; })) continue;
         taken.push([s, e]);
-        hits.push({ start: s, end: e, product: a.product, pin: a.pin, pinOnly: /^[48]PIN$/.test(key) });
+        hits.push({ start: s, end: e, product: a.product, pin: a.pin, pinOnly: /^[48]P(IN)?$/.test(key) });
       }
     });
     return hits.sort(function (a, b) { return a.start - b.start; });
@@ -543,6 +546,8 @@ var Parser = (function () {
   function qtyAfter(rest) {
     var m = rest.match(new RegExp('^\\s*\\)?\\s*(?:\\(\\s*[48]PIN\\s*\\))?\\s*(?:[*X]\\s*(\\d+)|(\\d+)\\s*(?:\\+\\s*1|' + UNIT.slice(3, -2) + '))'));
     if (m) return Number(m[1] || m[2]);
+    m = rest.match(new RegExp('^\\s*\\(\\s*(\\d+)\\s*' + UNIT + '\\s*\\)')); // 8Pin 電力盒 (4)
+    if (m) return Number(m[1]);
     m = rest.match(/^\s*[*X]?\s*(\d+)\s*$/);
     return m ? Number(m[1]) : 0;
   }
@@ -1038,6 +1043,7 @@ function onOpen() {
       .addItem('更新國定假日', 'menuRefreshHolidays')
       .addItem('整理 LINE帳號對照', 'menuTidyBindings')
       .addItem('清除重複的 LINE 訂單', 'menuDedupeOrders')
+      .addItem('把某天的 LINE 訂單移回 LINE試跑（誤關試跑模式時）', 'menuMoveToTrial')
       .addItem('整理表格外觀', 'menuFormatSheets')
       .addItem('清理產單暫存試算表', 'cleanupTempSheets')
       .addItem('設定金鑰（LINE／Claude）', 'menuSetKeys')
@@ -2670,7 +2676,7 @@ function handleSegment_(seg, ctx, log) {
       mark('非訂單（AI 判斷' + (ai.concerns.length ? '：' + ai.concerns[0] : '') + '）');
       return 'not_order';
     } else {
-      if (ai.items.length) items = ai.items;
+      if (ai.items.length) items = mergeItems_(ai.items);
       ai.concerns.forEach(function (c) { reasons.push('AI：' + c); });
       if (ai.notes) notes.push(ai.notes);
       if (!ai.is_order) reasons.push('AI 判斷可能不是訂單');
@@ -2821,6 +2827,72 @@ function dedupeSheet_(sh) {
   });
   del.sort(function (a, b) { return b - a; }).forEach(function (r) { sh.deleteRow(r); });
   return del.length;
+}
+
+/**
+ * 誤關「試跑模式」時：把某天收到的 LINE 訂單從出貨清單移回 LINE試跑，並重新打開試跑模式
+ * 還沒產單的列：搬走（出貨清單刪除）；已產單／已手打的列：複製一份到 LINE試跑做紀錄，出貨清單保留不動
+ */
+function menuMoveToTrial() {
+  var ui = SpreadsheetApp.getUi();
+  var today = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
+  var ans = ui.prompt('移回 LINE試跑', '要移回哪一天收到的 LINE 訂單？\n直接按「確定」＝今天（' + today + '），或輸入日期，例如 12/14', ui.ButtonSet.OK_CANCEL);
+  if (ans.getSelectedButton() !== ui.Button.OK) return;
+  var day = parseDayInput_(ans.getResponseText(), today);
+  if (!day) { ui.alert('看不懂這個日期，請輸入像 12/14 或 2026-12-14 的格式'); return; }
+  var res = moveLineOrdersToTrial_(day);
+  if (!res.total) { ui.alert(day + ' 在出貨清單沒有 LINE 訂單，不用移動。'); return; }
+  if (ui.alert('移回 LINE試跑', day + ' 收到的 LINE 訂單共 ' + res.total + ' 列：\n' +
+    '・還沒產單 ' + res.move + ' 列：移到 LINE試跑，從出貨清單刪除\n' +
+    (res.keep ? '・已產單或已手打 ' + res.keep + ' 列：複製一份到 LINE試跑，出貨清單保留（單已經印過）\n' : '') +
+    '完成後會重新勾選「試跑模式」。要繼續嗎？', ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) { ui.alert('系統正在整理訊息，請稍後再試'); return; }
+  try {
+    res = moveLineOrdersToTrial_(day, true);
+    setConfig_('試跑模式', true);
+  } finally { lock.releaseLock(); }
+  ui.alert('完成：移回 ' + res.move + ' 列' + (res.keep ? '、複製 ' + res.keep + ' 列（' + res.keepStores.join('、') + ' 已產單，請自行確認是否要處理）' : '') + '。\n「試跑模式」已重新勾選。');
+}
+
+function parseDayInput_(s, today) {
+  s = String(s || '').trim();
+  if (!s) return today;
+  var m = s.match(/^(?:(\d{4})\s*[\/\-.]\s*)?(\d{1,2})\s*[\/\-.]\s*(\d{1,2})$/);
+  if (!m) return '';
+  var y = m[1] || today.slice(0, 4);
+  return y + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2);
+}
+
+/** apply=false 只計算；apply=true 實際搬移 */
+function moveLineOrdersToTrial_(day, apply) {
+  var ss = SpreadsheetApp.getActive();
+  var src = ss.getSheetByName(SHEET.ORDERS);
+  var out = { total: 0, move: 0, keep: 0, keepStores: [] };
+  if (!src || src.getLastRow() < 2) return out;
+  var vals = src.getRange(2, 1, src.getLastRow() - 1, ORDER_HEADERS.length).getValues();
+  var moveRows = [], copies = [];
+  vals.forEach(function (r, i) {
+    if (String(r[COL['來源']]).indexOf('LINE|') !== 0) return;
+    var t = r[COL['收單時間']];
+    var d = t instanceof Date ? Utilities.formatDate(t, TZ, 'yyyy-MM-dd') : '';
+    if (d !== day) return;
+    out.total++;
+    var st = String(r[COL['狀態']]).trim();
+    var row = r.slice();
+    var printed = st === '已產單' || st === '已手打' || st === '已出貨';
+    row[COL['狀態']] = st === '待出貨' || printed ? '建議' : st;
+    row[COL['批次']] = ''; row[COL['單據編號']] = ''; row[COL['確認']] = '';
+    row[COL['系統訊息']] = '（試跑模式誤關，' + (printed ? '出貨清單為「' + st + '」，此為紀錄複本' : '從出貨清單移回') + '）\n' + r[COL['系統訊息']];
+    copies.push(row);
+    if (printed) { out.keep++; if (out.keepStores.indexOf(r[COL['店家']]) < 0) out.keepStores.push(r[COL['店家']]); }
+    else { out.move++; moveRows.push(i + 2); }
+  });
+  if (!apply || !copies.length) return out;
+  var trial = ensureSheet_(LINE_SHEET.TRIAL, ORDER_HEADERS);
+  trial.getRange(trial.getLastRow() + 1, 1, copies.length, ORDER_HEADERS.length).setValues(copies);
+  for (var k = moveRows.length - 1; k >= 0; k--) src.deleteRow(moveRows[k]);
+  return out;
 }
 
 /** 同一 LINE 帳號、出貨日還沒到的訂單：未產單（可改）與已產單（需重印） */
@@ -3116,6 +3188,17 @@ function aiSchema_(products) {
       notes: { type: 'string' }
     }
   };
+}
+
+/** 同型號合併成一列（例：8pin 電力盒 4 個＋4pin 1 個 → DCB-6000 × 5、8pin 4） */
+function mergeItems_(items) {
+  var out = [];
+  items.forEach(function (it) {
+    var m = out.filter(function (x) { return x.product === it.product; })[0];
+    if (m) { m.qty += Number(it.qty) || 0; m.pin8 = (Number(m.pin8) || 0) + (Number(it.pin8) || 0); }
+    else out.push({ product: it.product, qty: Number(it.qty) || 0, pin8: Number(it.pin8) || 0 });
+  });
+  return out;
 }
 
 /** 回傳 { is_order, items, concerns, notes } 或 { error } */

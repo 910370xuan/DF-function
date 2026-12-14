@@ -363,3 +363,16 @@ test('分開寫的多個沒型號數量不加總，夾帶詢問要人工確認',
   assert.ok(r.reasons.some(x => /2 個沒寫型號的數量（10、3）/.test(x)));
   assert.ok(r.reasons.some(x => /詢問「4號怎麼賣」/.test(x)));
 });
+
+test('括號數量、8P 寫法、GPB*2000：電力盒 8pin 4 個＋4pin 1 個合成一列', () => {
+  const a = Parser.parse('8Pin 直流電力盒 (4)\n4PIN (1)\n以上\n謝謝', { today: '2026-12-10' });
+  assert.strictEqual(a.kind, 'order');
+  assert.deepStrictEqual(a.items, [{ product: 'DCB-6000', qty: 5, pin8: 4 }]);
+  assert.deepStrictEqual(Parser.parse('直流電力盒 8P*4 4P*1').items, [{ product: 'DCB-6000', qty: 5, pin8: 4 }]);
+  const b = Parser.parse('2026/12/10\nHi\n高雄gogoro社區店-格錸車業\n要訂貨：\n10組GPB*2000小電（不需要小工具）', { today: '2026-12-10' });
+  assert.strictEqual(b.kind, 'order');
+  assert.deepStrictEqual(b.items.map(i => i.product + '*' + i.qty), ['GPB-2000*10']);
+  assert.ok(b.notes.indexOf('不需工具') >= 0);
+  // 8PCS 不是 8pin
+  assert.deepStrictEqual(Parser.parse('GPB-2000 8PCS').items.map(i => i.product + '*' + i.qty + '/' + i.pin8), ['GPB-2000*8/0']);
+});

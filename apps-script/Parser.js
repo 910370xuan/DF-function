@@ -12,7 +12,7 @@ var Parser = (function () {
     ['DCB-6000', 'DCB-6000'], ['DCB6000', 'DCB-6000'], ['GPB-6000', 'DCB-6000'], ['6000', 'DCB-6000'],
     ['直流電力盒', 'DCB-6000'], ['電力盒', 'DCB-6000'],
     ['直流', 'DCB-6000'], ['DC BOX', 'DCB-6000'], ['DCBOX', 'DCB-6000'],
-    ['4PIN', 'DCB-6000', 4], ['8PIN', 'DCB-6000', 8],
+    ['4PIN', 'DCB-6000', 4], ['8PIN', 'DCB-6000', 8], ['4P', 'DCB-6000', 4], ['8P', 'DCB-6000', 8],
     ['GPB-3600', 'GPB-3600'], ['方形小電池', 'GPB-3600'], ['方形', 'GPB-3600'], ['鉛酸', 'GPB-3600'],
     ['飛絡力', 'Lite數位'], ['FL-1800', 'Lite數位'], ['LITE數位', 'Lite數位'],
     ['AL-1800', 'Lite類比'], ['LITE類比', 'Lite類比'], ['類比', 'Lite類比'],
@@ -33,7 +33,7 @@ var Parser = (function () {
   var MOD_ADD = /追加|多加|再加|加訂|另外再/;
   var MOD_CANCEL = /取消|不要了|先取消/;
   var WEEKDAY = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '日': 7, '天': 7 };
-  var VAGUE_DATE = /月底|月初|過幾天|改天|之後再|下週(?![一二三四五六日天])|下周(?![一二三四五六日天])|下禮拜(?![一二三四五六日天])|下星期(?![一二三四五六日天])/;  var NO_TOOL = /(不需|不須|不用|不要|免|無須|無需)(要)?(帶)?(小電池)?工具(組)?/g;
+  var VAGUE_DATE = /月底|月初|過幾天|改天|之後再|下週(?![一二三四五六日天])|下周(?![一二三四五六日天])|下禮拜(?![一二三四五六日天])|下星期(?![一二三四五六日天])/;  var NO_TOOL = /(不需|不須|不用|不要|免|無須|無需)(要)?(帶)?(小電池|小)?工具(組)?/g;
 
   var CN_DIGIT = { '零': 0, '〇': 0, '一': 1, '二': 2, '兩': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
   /** 中文數字（一～九十九、兩）轉阿拉伯數字；無法轉換回傳 NaN */
@@ -49,7 +49,8 @@ var Parser = (function () {
       .replace(/[！-～]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); }) // 全形轉半形
       .replace(/　/g, ' ')
       .replace(/[×Ｘ]/g, 'x')
-      .toUpperCase();
+      .toUpperCase()
+      .replace(/\b(GPB|GBP|DCB)\s*[*X]\s*(2000|3600|6000)/g, '$1-$2'); // GPB*2000：型號中間多了 *
   }
 
   function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
@@ -60,13 +61,15 @@ var Parser = (function () {
     var taken = [], hits = [];
     sorted.forEach(function (a) {
       var key = normalize(a.alias);
-      var re = new RegExp(/^\d+$/.test(key) ? '(?<![\\d\\-$])' + escapeRe(key) + '(?![\\dA-Z元塊])' : escapeRe(key), 'g');
+      var re = new RegExp(/^\d+$/.test(key) ? '(?<![\\d\\-$])' + escapeRe(key) + '(?![\\dA-Z元塊])'
+        : /^[48]P$/.test(key) ? '(?<![\\dA-Z])' + key + '(?![A-Z])' // 8P*4；不要吃到 8PCS、18P
+        : escapeRe(key), 'g');
       var m;
       while ((m = re.exec(line))) {
         var s = m.index, e = s + m[0].length;
         if (taken.some(function (t) { return s < t[1] && e > t[0]; })) continue;
         taken.push([s, e]);
-        hits.push({ start: s, end: e, product: a.product, pin: a.pin, pinOnly: /^[48]PIN$/.test(key) });
+        hits.push({ start: s, end: e, product: a.product, pin: a.pin, pinOnly: /^[48]P(IN)?$/.test(key) });
       }
     });
     return hits.sort(function (a, b) { return a.start - b.start; });
@@ -76,6 +79,8 @@ var Parser = (function () {
   function qtyAfter(rest) {
     var m = rest.match(new RegExp('^\\s*\\)?\\s*(?:\\(\\s*[48]PIN\\s*\\))?\\s*(?:[*X]\\s*(\\d+)|(\\d+)\\s*(?:\\+\\s*1|' + UNIT.slice(3, -2) + '))'));
     if (m) return Number(m[1] || m[2]);
+    m = rest.match(new RegExp('^\\s*\\(\\s*(\\d+)\\s*' + UNIT + '\\s*\\)')); // 8Pin 電力盒 (4)
+    if (m) return Number(m[1]);
     m = rest.match(/^\s*[*X]?\s*(\d+)\s*$/);
     return m ? Number(m[1]) : 0;
   }

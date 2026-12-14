@@ -95,6 +95,7 @@ function onOpen() {
       .addItem('更新國定假日', 'menuRefreshHolidays')
       .addItem('整理 LINE帳號對照', 'menuTidyBindings')
       .addItem('清除重複的 LINE 訂單', 'menuDedupeOrders')
+      .addItem('把某天的 LINE 訂單移回 LINE試跑（誤關試跑模式時）', 'menuMoveToTrial')
       .addItem('整理表格外觀', 'menuFormatSheets')
       .addItem('清理產單暫存試算表', 'cleanupTempSheets')
       .addItem('設定金鑰（LINE／Claude）', 'menuSetKeys')

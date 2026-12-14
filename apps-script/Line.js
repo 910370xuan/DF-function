@@ -523,7 +523,7 @@ function handleSegment_(seg, ctx, log) {
       mark('非訂單（AI 判斷' + (ai.concerns.length ? '：' + ai.concerns[0] : '') + '）');
       return 'not_order';
     } else {
-      if (ai.items.length) items = ai.items;
+      if (ai.items.length) items = mergeItems_(ai.items);
       ai.concerns.forEach(function (c) { reasons.push('AI：' + c); });
       if (ai.notes) notes.push(ai.notes);
       if (!ai.is_order) reasons.push('AI 判斷可能不是訂單');
@@ -674,6 +674,72 @@ function dedupeSheet_(sh) {
   });
   del.sort(function (a, b) { return b - a; }).forEach(function (r) { sh.deleteRow(r); });
   return del.length;
+}
+
+/**
+ * 誤關「試跑模式」時：把某天收到的 LINE 訂單從出貨清單移回 LINE試跑，並重新打開試跑模式
+ * 還沒產單的列：搬走（出貨清單刪除）；已產單／已手打的列：複製一份到 LINE試跑做紀錄，出貨清單保留不動
+ */
+function menuMoveToTrial() {
+  var ui = SpreadsheetApp.getUi();
+  var today = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
+  var ans = ui.prompt('移回 LINE試跑', '要移回哪一天收到的 LINE 訂單？\n直接按「確定」＝今天（' + today + '），或輸入日期，例如 12/14', ui.ButtonSet.OK_CANCEL);
+  if (ans.getSelectedButton() !== ui.Button.OK) return;
+  var day = parseDayInput_(ans.getResponseText(), today);
+  if (!day) { ui.alert('看不懂這個日期，請輸入像 12/14 或 2026-12-14 的格式'); return; }
+  var res = moveLineOrdersToTrial_(day);
+  if (!res.total) { ui.alert(day + ' 在出貨清單沒有 LINE 訂單，不用移動。'); return; }
+  if (ui.alert('移回 LINE試跑', day + ' 收到的 LINE 訂單共 ' + res.total + ' 列：\n' +
+    '・還沒產單 ' + res.move + ' 列：移到 LINE試跑，從出貨清單刪除\n' +
+    (res.keep ? '・已產單或已手打 ' + res.keep + ' 列：複製一份到 LINE試跑，出貨清單保留（單已經印過）\n' : '') +
+    '完成後會重新勾選「試跑模式」。要繼續嗎？', ui.ButtonSet.YES_NO) !== ui.Button.YES) return;
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) { ui.alert('系統正在整理訊息，請稍後再試'); return; }
+  try {
+    res = moveLineOrdersToTrial_(day, true);
+    setConfig_('試跑模式', true);
+  } finally { lock.releaseLock(); }
+  ui.alert('完成：移回 ' + res.move + ' 列' + (res.keep ? '、複製 ' + res.keep + ' 列（' + res.keepStores.join('、') + ' 已產單，請自行確認是否要處理）' : '') + '。\n「試跑模式」已重新勾選。');
+}
+
+function parseDayInput_(s, today) {
+  s = String(s || '').trim();
+  if (!s) return today;
+  var m = s.match(/^(?:(\d{4})\s*[\/\-.]\s*)?(\d{1,2})\s*[\/\-.]\s*(\d{1,2})$/);
+  if (!m) return '';
+  var y = m[1] || today.slice(0, 4);
+  return y + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2);
+}
+
+/** apply=false 只計算；apply=true 實際搬移 */
+function moveLineOrdersToTrial_(day, apply) {
+  var ss = SpreadsheetApp.getActive();
+  var src = ss.getSheetByName(SHEET.ORDERS);
+  var out = { total: 0, move: 0, keep: 0, keepStores: [] };
+  if (!src || src.getLastRow() < 2) return out;
+  var vals = src.getRange(2, 1, src.getLastRow() - 1, ORDER_HEADERS.length).getValues();
+  var moveRows = [], copies = [];
+  vals.forEach(function (r, i) {
+    if (String(r[COL['來源']]).indexOf('LINE|') !== 0) return;
+    var t = r[COL['收單時間']];
+    var d = t instanceof Date ? Utilities.formatDate(t, TZ, 'yyyy-MM-dd') : '';
+    if (d !== day) return;
+    out.total++;
+    var st = String(r[COL['狀態']]).trim();
+    var row = r.slice();
+    var printed = st === '已產單' || st === '已手打' || st === '已出貨';
+    row[COL['狀態']] = st === '待出貨' || printed ? '建議' : st;
+    row[COL['批次']] = ''; row[COL['單據編號']] = ''; row[COL['確認']] = '';
+    row[COL['系統訊息']] = '（試跑模式誤關，' + (printed ? '出貨清單為「' + st + '」，此為紀錄複本' : '從出貨清單移回') + '）\n' + r[COL['系統訊息']];
+    copies.push(row);
+    if (printed) { out.keep++; if (out.keepStores.indexOf(r[COL['店家']]) < 0) out.keepStores.push(r[COL['店家']]); }
+    else { out.move++; moveRows.push(i + 2); }
+  });
+  if (!apply || !copies.length) return out;
+  var trial = ensureSheet_(LINE_SHEET.TRIAL, ORDER_HEADERS);
+  trial.getRange(trial.getLastRow() + 1, 1, copies.length, ORDER_HEADERS.length).setValues(copies);
+  for (var k = moveRows.length - 1; k >= 0; k--) src.deleteRow(moveRows[k]);
+  return out;
 }
 
 /** 同一 LINE 帳號、出貨日還沒到的訂單：未產單（可改）與已產單（需重印） */
@@ -969,6 +1035,17 @@ function aiSchema_(products) {
       notes: { type: 'string' }
     }
   };
+}
+
+/** 同型號合併成一列（例：8pin 電力盒 4 個＋4pin 1 個 → DCB-6000 × 5、8pin 4） */
+function mergeItems_(items) {
+  var out = [];
+  items.forEach(function (it) {
+    var m = out.filter(function (x) { return x.product === it.product; })[0];
+    if (m) { m.qty += Number(it.qty) || 0; m.pin8 = (Number(m.pin8) || 0) + (Number(it.pin8) || 0); }
+    else out.push({ product: it.product, qty: Number(it.qty) || 0, pin8: Number(it.pin8) || 0 });
+  });
+  return out;
 }
 
 /** 回傳 { is_order, items, concerns, notes } 或 { error } */
