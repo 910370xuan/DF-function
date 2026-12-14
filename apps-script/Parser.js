@@ -212,7 +212,7 @@ var Parser = (function () {
 
     SPECIAL_PATTERNS.forEach(function (p) { if (p[0].test(raw)) reasons.push(p[1]); });
     // 一則訊息幫好幾家店（分店）訂貨：要分開出貨，請人確認
-    if ((raw.match(/(?<!\d)\d{8}(?!\d)/g) || []).length >= 2 || (raw.match(/店\s*[-－:：]/g) || []).length >= 2) reasons.push('訊息裡有多個店家或收件地址，請確認是否分開出貨');
+    if ((raw.match(/(?:^|\D)\d{8}(?!\d)/g) || []).length >= 2 || (raw.match(/店\s*[-－:：]/g) || []).length >= 2) reasons.push('訊息裡有多個店家或收件地址，請確認是否分開出貨');
 
     // 指定日期：能判斷就直接當出貨日，不能判斷才請客服確認
     var shipDate = '';
