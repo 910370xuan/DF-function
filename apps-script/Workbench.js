@@ -27,6 +27,9 @@ function wbData() {
   var sup = wbSupplementList_(today); lap('補單');
   var stores = readVendorNames_(), products = readProducts_(), combos = readCombos_(), pays = wbPays_(); lap('廠商與型號');
   var overview = wbOverview_(today); lap('今日概況');
+  var track = [];
+  try { track = wbTracks_(today); } catch (e) { console.error('讀取追蹤事項失敗', e); }
+  lap('追蹤事項');
   var now = Utilities.formatDate(new Date(), TZ, 'HH:mm');
   var d = {
     today: today,
@@ -35,7 +38,8 @@ function wbData() {
     mainDone: PropertiesService.getScriptProperties().getProperty('mainDone') === today,
     afterMain: now >= String(cfg['主批次時間'] || '10:00'),
     stores: stores, products: products, combos: combos, pays: pays,
-    orders: orders, bindings: binds, customers: custs, supplement: sup, overview: overview, unprinted: wbUnprinted_(today),
+    orders: orders, bindings: binds, customers: custs, supplement: sup, overview: overview, track: track,
+    trackTypes: TRACK_TYPES, trackMethods: TRACK_METHODS, unprinted: wbUnprinted_(today),
     perf: { total: Date.now() - t0, parts: perf }
   };
   try {
@@ -263,10 +267,11 @@ function wbConfirmOrder(p) {
       sh.getRange(found[id].row, COL['狀態'] + 1).setValue('取消');
       sh.getRange(found[id].row, COL['系統訊息'] + 1).setValue('（工作台移除此品項 ' + stamp + '）\n' + found[id].sys);
     });
+    var trackMsg = applyTracksToOrder_(p.track, sh, found[p.items[0].id].row, p.store, ship);
   } finally {
     lock.releaseLock();
   }
-  return '已確認：' + p.store + '，' + p.items.length + ' 個品項改為待出貨（' + ship + '）';
+  return '已確認：' + p.store + '，' + p.items.length + ' 個品項改為待出貨（' + ship + '）' + trackMsg;
 }
 
 /** 不是訂單／取消／暫緩：p = { sheet, ids:[], action:'not_order'|'cancel'|'hold' } */

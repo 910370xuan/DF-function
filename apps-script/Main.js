@@ -60,6 +60,8 @@ var CONFIG_DEFAULTS = [
   ['合併等待分鐘', 10, '客戶停止傳訊幾分鐘後，把連續訊息合併成一段處理'],
   ['強制合併時間', '15:50', '這個時間到當日截止之間，不等待、直接處理所有訊息'],
   ['接近截止提醒分鐘', 30, '截止前幾分鐘內下的單標成待確認'],
+  ['寄回提醒天數', 7, '追蹤事項「等待寄回」（回收、保固寄回）建立後幾天還沒收到，就在信裡提醒；之後每天提醒一次直到處理'],
+  ['追蹤提醒天數', 2, '追蹤事項「待處理」（要轉帳、折抵、補給）幾天沒處理就在信裡提醒；之後每天提醒一次直到處理'],
   ['記錄回收', true, '「XX回收電力盒*N」寫入主檔「N月電力盒回收統計」（日期、客戶、數量）；備註「折貨款」且未打勾的，下次產單自動折抵'],
   ['自動寫入庫存管理', true, '產單後把出庫（含 10+1 特贈）接在主檔「庫存管理」最後面，建檔人員為「系統」；不會修改既有資料'],
   ['新客戶價格組合', 'A', '新客戶建檔草稿的預設價格組合'],
@@ -607,6 +609,7 @@ function memo_(key, fn) {
   if (!Object.prototype.hasOwnProperty.call(MEMO, key)) MEMO[key] = fn();
   return MEMO[key];
 }
+function memoClear_(key) { delete MEMO[key]; }
 
 function readConfig_() { return memo_('cfg', readConfigRaw_); }
 
@@ -1012,6 +1015,7 @@ function setup() {
     catch (e) { results.push('❌ ' + name + '：' + (e && e.message || e)); console.error(name, e && e.stack || e); }
   };
   step('建立工作表、設定、排程', setupCore_);
+  step('追蹤事項工作表', setupTrackSheet_);
   formatSheets_().forEach(function (r) { results.push(r); });
   var text = '版本：' + (typeof APP_VERSION !== 'undefined' ? APP_VERSION : '開發版') + '\n' + results.join('\n');
   console.log(text);

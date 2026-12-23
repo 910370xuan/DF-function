@@ -422,7 +422,37 @@ var Core = (function () {
     return o;
   }
 
+  /* ───── 追蹤事項（回收、保固、退換貨：不是訂單，但之後要轉帳、折抵或補給） ───── */
+  var TRACK_OPEN = ['等待寄回', '待處理'];
+  var RETURN_RE = /寄.{0,12}回|寄回|退回|寄過去|寄給你們|寄去公司|寄.{0,12}(更換|維修|檢測|換新)/;
+  /** 訊息是否需要另外追蹤；回傳 { type, status } 或 null */
+  function classifyFollowUp(text) {
+    var t = String(text || '');
+    if (/回收/.test(t)) return { type: '回收', status: '等待寄回' };
+    if (/保固|故障|壞掉|壞了|損壞|不能充|充不進|充不了|不會亮|不亮|沒反應|異常|瑕疵|維修|送修|更換/.test(t)) return { type: '保固／故障', status: RETURN_RE.test(t) ? '等待寄回' : '待處理' };
+    if (/退貨|換貨|退換|寄錯|少寄|多寄/.test(t) || RETURN_RE.test(t)) return { type: '退換貨', status: RETURN_RE.test(t) ? '等待寄回' : '待處理' };
+    return null;
+  }
+  function isTrackOpen(status) { return TRACK_OPEN.indexOf(String(status || '').trim()) >= 0; }
+  /** 還沒處理、而且到了提醒日 */
+  function isTrackDue(item, today) {
+    return isTrackOpen(item.status) && !!item.remind && String(item.remind) <= String(today);
+  }
+  /** 這家店還沒處理完的追蹤事項（店名去掉括號註記後比對，容忍「(午後收貨)」之類的後綴） */
+  function openTracksFor(items, store) {
+    var k = storeKey(store);
+    if (!k) return [];
+    return (items || []).filter(function (it) { return isTrackOpen(it.status) && storeKey(it.store) === k; });
+  }
+  /** 下次叫貨時要一起處理的（折抵、補給） */
+  function isNextOrderMethod(method) { return /^下次叫貨/.test(String(method || '')); }
+
   return {
+    classifyFollowUp: classifyFollowUp,
+    isTrackOpen: isTrackOpen,
+    isTrackDue: isTrackDue,
+    openTracksFor: openTracksFor,
+    isNextOrderMethod: isNextOrderMethod,
     INVOICE_MAX_LINES: INVOICE_MAX_LINES,
     LABELS_PER_SHEET: LABELS_PER_SHEET,
     yearLetter: yearLetter,

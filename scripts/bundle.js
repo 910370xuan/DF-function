@@ -13,6 +13,7 @@ const out = [
   read('Line.js'),
   read('Customers.js'),
   read('Recycle.js'),
+  read('Track.js'),
   read('Ui.js'),
   read('Workbench.js'),
   read('Merge.js'),

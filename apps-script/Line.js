@@ -439,9 +439,8 @@ function handleSegment_(seg, ctx, log) {
       log.getRange(m.row, LOG_COL['狀態'] + 1, 1, 3).setValues([['已處理', segId, kindText]]);
     });
   };
-  if (res.kind === 'not_order') { mark('非訂單'); return 'not_order'; }
-
   var chat = seg.msgs[0].chat || seg.userId;
+  var source = 'LINE|' + seg.userId + '|' + segId;
   var vendorNames = ctx.vendors || (ctx.vendors = readVendorNames_());
   // 廠商清冊改名（例如加上「(午後收貨)」）後仍對得上
   var bound = (ctx.bindings[chat] || []).map(function (b) { return Core.resolveVendor(b, vendorNames) || b; });
@@ -459,6 +458,21 @@ function handleSegment_(seg, ctx, log) {
     if (!store) storeNote = '這個帳號／群組綁了多家店（' + bound.join('、') + '），訊息沒寫是哪一家，請選擇店家';
   }
   var unbound = !agent && !bound.length;
+  // 回收／保固／退換貨：不是新訂單，另外記到「追蹤事項」，處理完才關閉（避免被後面的訊息蓋過去而忘記）
+  var followStore = function () {
+    if (store) return store;
+    var m = Parser.matchStore(text, ctx.vendorInfo, bound.length > 1 ? bound : null);
+    if (m) return m;
+    if (bound.length === 1) return bound[0];
+    var nm = bindingName_(chat);
+    return nm ? 'LINE：' + nm : '';
+  };
+  var follow = function (its) { return Core.classifyFollowUp(text) ? trackFromLine_(text, followStore(), its, source) : null; };
+  if (res.kind === 'not_order') {
+    var fu = follow(res.items);
+    mark(fu ? '非訂單（已記追蹤事項：' + fu.type + '）' : '非訂單');
+    return 'not_order';
+  }
   var park = function () {
     // 還沒確認店家：訊息先保留，人工在「LINE帳號對照」勾「確認店家」後才產生訂單
     ensureBinding_(chat, text);
@@ -474,7 +488,8 @@ function handleSegment_(seg, ctx, log) {
     // 回收不是訂單：寫入主檔當月回收統計（日期、客戶、數量），打勾留給人工
     if (unbound && !Parser.matchStore(text, ctx.vendorInfo)) return park();
     ensureBinding_(chat, text);
-    if (!truthy_(cfg['記錄回收'])) { mark('回收（不處理）'); return 'recycle'; }
+    follow(res.items);
+    if (!truthy_(cfg['記錄回收'])) { mark('回收（不處理，已記追蹤事項）'); return 'recycle'; }
     var rStore = store || Parser.matchStore(text, ctx.vendorInfo) || (text.split('回收')[0] || '').trim();
     var qty = res.items.reduce(function (a, it) { return a + it.qty; }, 0);
     var p = recvDate.split('-').map(Number);
@@ -525,7 +540,8 @@ function handleSegment_(seg, ctx, log) {
       reasons.push('AI 判讀失敗：' + ai.error);
     } else if (!ai.is_order && !ai.items.length && !items.some(function (it) { return Number(it.qty) > 0; })) {
       // AI 判斷是詢問／道謝等，規則也沒抓到數量：當成非訂單，不建單、不建帳號對照、不建新客戶草稿（確認郵件仍會列出）
-      mark('非訂單（AI 判斷' + (ai.concerns.length ? '：' + ai.concerns[0] : '') + '）');
+      var fa = follow(items);
+      mark('非訂單（AI 判斷' + (ai.concerns.length ? '：' + ai.concerns[0] : '') + '）' + (fa ? '，已記追蹤事項' : ''));
       return 'not_order';
     } else {
       if (ai.items.length) items = mergeItems_(ai.items);
@@ -604,12 +620,16 @@ function handleSegment_(seg, ctx, log) {
     reasons.push((implicit ? '同一客戶又傳了訂單，判斷為追加' : '追加訂單') + '，原訂單保留，請確認');
   }
 
+  // 售後訊息也夾著品項：一樣記追蹤事項；這家店有「下次叫貨折抵／補給」的追蹤事項：提醒這次一起處理
+  var ft = follow(items);
+  if (ft) reasons.push('已記到「追蹤事項」（' + ft.type + '）；如果這則只是寄回或售後、不是新訂單，請按「不是訂單」');
+  if (store) { var tr = trackReasonFor_(store); if (tr) reasons.push(tr); }
+
   var unclear = kind === 'unclear' || reasons.length > 0;
   var status = unclear ? '待確認' : (trial ? '建議' : '待出貨');
   var sys = (reasons.length ? '⚠ ' + unique_(reasons).join('；') + '\n' : '') + '原文：' + text.slice(0, 300) +
     (images.length ? '\n（含 ' + images.length + ' 張圖片）' : '');
   var shipText = ship.date.replace(/-/g, '/');
-  var source = 'LINE|' + seg.userId + '|' + segId;
   var lines = items.length ? items : [{ product: '', qty: '', pin8: 0 }];
   var rows = lines.map(function (it) {
     return [Utilities.getUuid().slice(0, 8), recvAt, shipText, store, it.product, it.qty, it.pin8 || '', unique_(notes).join('/'),
@@ -830,7 +850,7 @@ function mailState_(today) {
   var props = PropertiesService.getScriptProperties();
   var st = {};
   try { st = JSON.parse(props.getProperty('mailState') || '{}'); } catch (e) { st = {}; }
-  if (st.date !== today) st = { date: today, orders: {}, sup: {}, binds: {}, drafts: {} };
+  if (st.date !== today) st = { date: today, orders: {}, sup: {}, binds: {}, drafts: {}, track: {}, trackDue: {} };
   return st;
 }
 function saveMailState_(st) { PropertiesService.getScriptProperties().setProperty('mailState', JSON.stringify(st)); }
@@ -881,7 +901,9 @@ function hourlyConfirmMail_(today, hm) {
       if (r[NC['LINE對話ID']] && !/^(已建檔|非經銷|已綁定)/.test(String(r[NC['狀態']])) && !st.drafts[r[NC['LINE對話ID']]]) newDrafts.push(r);
     });
   }
-  if (!newPending.length && !newSup.length && !newBinds.length && !newDrafts.length) return false;
+  var tm = { fresh: [], due: [] };
+  try { tm = trackMailItems_(st, today); } catch (e) { console.error('讀取追蹤事項失敗', e); }
+  if (!newPending.length && !newSup.length && !newBinds.length && !newDrafts.length && !tm.fresh.length && !tm.due.length) return false;
 
   var T = '<table border="1" cellpadding="4" style="border-collapse:collapse">';
   var html = '<p>以下是 ' + hm.slice(0, 2) + ':00 前新出現、需要處理的項目，請打開工作台（選單「華暉出貨 → 🧰 開啟工作台」）處理：</p>';
@@ -904,18 +926,30 @@ function hourlyConfirmMail_(today, hm) {
       return '<li>' + esc_(r[NC['店名']] || r[NC['LINE名稱']] || '未知店名') + '：「' + esc_(String(r[NC['第一則訊息']] || '').slice(0, 40)) + '」</li>';
     }).join('') + '</ul>';
   }
+  if (tm.due.length) {
+    html += '<h3>⏰ 追蹤事項到了提醒日還沒處理 ' + tm.due.length + ' 筆</h3>' + trackTable_(tm.due, today) +
+      '<p>收到寄回、已轉帳或已折抵後，請到工作台「📌 追蹤」按「已收到」或「完成」，不然每天都會再提醒一次。</p>';
+  }
+  if (tm.fresh.length) {
+    html += '<h3>📌 新的追蹤事項 ' + tm.fresh.length + ' 筆</h3>' + trackTable_(tm.fresh, today) +
+      '<p>回收、保固、退換貨不是新訂單，已另外記下來。請在工作台「📌 追蹤」選處理方式（轉帳退款、下次叫貨折抵、下次叫貨補給…）。</p>';
+  }
   html += '<p><a href="' + ss.getUrl() + '">開啟華暉出貨自動化</a></p>';
   var parts = [];
   if (newSup.length) parts.push(newSup.length + ' 家店待補單');
   if (newPending.length) parts.push('待確認訂單 ' + newPending.length + ' 筆');
   if (newBinds.length) parts.push('待確認店家 ' + newBinds.length);
   if (newDrafts.length) parts.push('新客戶 ' + newDrafts.length);
+  if (tm.due.length) parts.push('追蹤事項到期 ' + tm.due.length);
+  if (tm.fresh.length) parts.push('新追蹤事項 ' + tm.fresh.length);
   if (!notifyQuiet_('【出貨】' + hm.slice(0, 2) + ':00 ' + parts.join('、'), html, [])) return false; // 沒寄出就不標記，下個小時再試
 
   newPending.forEach(function (x) { st.orders[x[6]] = 1; });
   newSup.forEach(function (g) { g.rowIds.forEach(function (id) { st.sup[id] = 1; }); });
   newBinds.forEach(function (r) { st.binds[r[0]] = 1; });
   newDrafts.forEach(function (r) { st.drafts[r[NC['LINE對話ID']]] = 1; });
+  tm.fresh.forEach(function (t) { st.track[t.id] = 1; });
+  tm.due.forEach(function (t) { st.trackDue[t.id] = 1; });
   saveMailState_(st);
   return true;
 }
@@ -945,6 +979,13 @@ function dayEndMail_(today) {
   var warn = ledger.some(function (h) { return /⚠/.test(h); });
   if (left) html += '<p>⚠ 還有 <b>' + left + '</b> 筆今天（含之前）要出、但沒有產單的訂單，所以沒有登記庫存，請到工作台「補單」確認。</p>';
   if (pending) html += '<p>⚠ 還有 <b>' + pending + '</b> 筆待確認訂單沒處理。</p>';
+  var openTracks = [];
+  try { openTracks = readTracks_().filter(function (t) { return Core.isTrackOpen(t.status); }); } catch (e) { console.error(e); }
+  if (openTracks.length) {
+    var dueN = openTracks.filter(function (t) { return Core.isTrackDue(t, today); }).length;
+    html += '<h3>📌 還沒處理完的追蹤事項 ' + openTracks.length + ' 筆' + (dueN ? '（' + dueN + ' 筆已到提醒日）' : '') + '</h3>' + trackTable_(openTracks, today) +
+      '<p>回收款要轉帳、下次叫貨要折抵或補給的，處理後請到工作台「📌 追蹤」按「完成」。</p>';
+  }
   var notes = readDayNotes_(today);
   if (notes.length) html += '<h3>其他通知</h3><ul>' + notes.map(function (n) { return '<li>' + n + '</li>'; }).join('') + '</ul>';
   var non = nonOrdersSince_(today, 0);

@@ -278,3 +278,29 @@ test('10+1例外：指定店家的電力盒不送，其他型號照送', () => {
   assert.strictEqual(led.length, 1); // 沒有特贈列
   assert.deepStrictEqual(Core.parseGiftExcept('森山')[0], { store: '森山', products: [] });
 });
+
+test('追蹤事項：回收、保固、退換貨另外記錄，一般訂單不記', () => {
+  const c = t => Core.classifyFollowUp(t);
+  assert.deepStrictEqual(c('森山回收電力盒*5'), { type: '回收', status: '等待寄回' });
+  assert.deepStrictEqual(c('寄 16 個電力盒要做更換'), { type: '保固／故障', status: '等待寄回' });
+  assert.deepStrictEqual(c('直流不會亮了'), { type: '保固／故障', status: '待處理' });
+  assert.deepStrictEqual(c('上次少寄一顆'), { type: '退換貨', status: '待處理' });
+  assert.strictEqual(c('gpb2000 10顆 直流電力盒4pin 1個'), null);
+  assert.strictEqual(c('謝謝，已收到'), null);
+});
+
+test('追蹤事項：到期判斷與同店比對', () => {
+  const items = [
+    { id: 'a', store: '信耀車業', status: '待處理', method: '下次叫貨補給', remind: '2026-12-20' },
+    { id: 'b', store: '信耀車業(午後收貨)', status: '等待寄回', method: '待決定', remind: '2026-12-30' },
+    { id: 'c', store: '信耀車業', status: '已完成', method: '下次叫貨折抵', remind: '2026-12-01' },
+    { id: 'd', store: '麥斯二輪', status: '待處理', method: '轉帳退款', remind: '' }
+  ];
+  assert.deepStrictEqual(Core.openTracksFor(items, '信耀車業').map(x => x.id), ['a', 'b']);
+  assert.strictEqual(Core.isTrackDue(items[0], '2026-12-23'), true);
+  assert.strictEqual(Core.isTrackDue(items[1], '2026-12-23'), false);
+  assert.strictEqual(Core.isTrackDue(items[2], '2026-12-23'), false); // 已完成不提醒
+  assert.strictEqual(Core.isTrackDue(items[3], '2026-12-23'), false); // 沒有提醒日
+  assert.strictEqual(Core.isNextOrderMethod('下次叫貨折抵'), true);
+  assert.strictEqual(Core.isNextOrderMethod('轉帳退款'), false);
+});

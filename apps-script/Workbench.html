@@ -55,6 +55,13 @@ table.items td{padding:3px 6px}
 #toast.err{background:var(--red)}
 #toast button{background:none;border:1px solid #fff8;color:#fff;border-radius:5px;padding:3px 10px;cursor:pointer;font:inherit}
 .load{color:var(--mute);padding:40px;text-align:center}
+.trk{background:var(--blue2);border-radius:6px;padding:8px 10px;margin:8px 0}
+.trk label{display:flex;gap:8px;align-items:flex-start;margin:4px 0;cursor:pointer}
+.tpill{padding:2px 8px;border-radius:10px;font-size:12px;background:var(--blue2);color:var(--blue);font-weight:bold}
+.tpill.due{background:var(--red2);color:var(--red)}
+.tlog{font-size:12px;color:var(--mute);white-space:pre-wrap;margin-top:6px}
+details.add{background:#fff;border:1px dashed #b8c2d3;border-radius:10px;padding:10px 14px;margin-bottom:12px}
+details.add summary{cursor:pointer;font-weight:bold;color:var(--blue)}
 #ask{position:fixed;inset:0;background:rgba(29,36,48,.35);display:none;align-items:center;justify-content:center;z-index:30}
 #ask .box{background:#fff;border-radius:12px;padding:20px 22px;max-width:440px;width:90%;box-shadow:0 10px 30px rgba(0,0,0,.25)}
 #ask p{margin:0 0 16px;font-size:15px;line-height:1.6;white-space:pre-wrap}
@@ -71,6 +78,7 @@ table.items td{padding:3px 6px}
     <button class="tab" data-t="custs"><span>🆕 新客戶</span><span class="badge" id="n-custs">·</span></button>
     <button class="tab" data-t="orders"><span>📝 確認訂單</span><span class="badge" id="n-orders">·</span></button>
     <button class="tab" data-t="sup"><span>🖨 補單</span><span class="badge" id="n-sup">·</span></button>
+    <button class="tab" data-t="track"><span>📌 追蹤</span><span class="badge" id="n-track">·</span></button>
     <div class="foot">
       <button class="btn" style="width:100%;margin-bottom:6px" onclick="refresh(true)">🔄 重新整理</button>
       <button class="btn" style="width:100%" onclick="processLine(this)">📥 立刻整理 LINE 訊息</button>
@@ -153,6 +161,9 @@ function stamp() {
 function counts() {
   var c = { orders: live(D.orders).length, binds: live(D.bindings).length, custs: live(D.customers).length, sup: (D.mainDone ? pendingSup() : 0) + unprinted('inv').length };
   Object.keys(c).forEach(function (k) { var el = $('n-' + k); el.textContent = c[k]; el.className = 'badge' + (c[k] ? ' hot' : ''); });
+  // 追蹤：顯示還沒處理完的筆數；有到了提醒日的才標紅
+  var tk = live(D.track || []), te = $('n-track');
+  te.textContent = tk.length; te.className = 'badge' + (tk.some(function (t) { return t.due; }) ? ' hot' : '');
   stamp();
 }
 
@@ -160,7 +171,7 @@ function render() {
   if (!D) return;
   counts();
   document.querySelectorAll('nav .tab').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-t') === TAB); });
-  var f = { orders: renderOrders, binds: renderBinds, custs: renderCusts, sup: renderSup, today: renderToday }[TAB];
+  var f = { orders: renderOrders, binds: renderBinds, custs: renderCusts, sup: renderSup, today: renderToday, track: renderTrack }[TAB];
   $('main').innerHTML = f();
   DIRTY = false;
 }
@@ -212,6 +223,7 @@ function renderOrders() {
       '<label class="f">店家<input list="dl-stores" class="o-store" style="width:230px" value="' + esc(o.store) + '" placeholder="輸入關鍵字搜尋"></label>' +
       '<label class="f">出貨日<input type="date" class="o-ship" value="' + esc(o.ship) + '"></label>' +
       (o.note ? '<span class="meta">附註：' + esc(o.note) + '</span>' : '') + '</div>' +
+      trackBox(o.store) +
       '<table class="items"><tr><th>型號</th><th>數量</th><th>8pin</th><th></th></tr>' +
       o.items.map(function (it) {
         return '<tr data-id="' + esc(it.id) + '"><td><select class="o-prod">' + opts(D.products, it.product, '— 選擇型號 —') + '</select></td>' +
@@ -294,12 +306,16 @@ function confirmOrder(i) {
   if (!items.length) bad.push('品項');
   if (bad.length) { cardErr(el, '還缺：' + bad.filter(function (x, k) { return bad.indexOf(x) === k; }).join('、')); return; }
   var ids = items.map(function (x) { return x.id; }).concat(removed);
+  var track = [];
+  el.querySelectorAll('.t-pick:checked').forEach(function (c) { track.push(c.value); });
+  track.forEach(function (id) { (D.track || []).forEach(function (t) { if (t.id === id) t._done = true; }); });
   var shipVal = ship.value;
   // 主批次時間（10:00）之後確認、今天要出的單：立刻跳到補單寄送
   var jump = o.sheet === '出貨清單' && D.afterMain && shipVal <= D.today;
   var storeName = store.value.trim(), local = null;
-  var p = work(el, 'wbConfirmOrder', { sheet: o.sheet, store: storeName, ship: ship.value, items: items, removed: removed },
-    function () {}, function () { undoOrder(o, ids); }, o);
+  // 有一起處理追蹤事項時不提供「復原」（追蹤事項已關閉、附註已寫入，要改請到追蹤或出貨清單）
+  var p = work(el, 'wbConfirmOrder', { sheet: o.sheet, store: storeName, ship: ship.value, items: items, removed: removed, track: track },
+    function () {}, track.length ? null : function () { undoOrder(o, ids); }, o);
   if (jump) {
     // 不等伺服器：先把這家店放進補單、馬上切過去；寫入完成後會重新讀取
     local = { store: storeName, pending: true, lines: items.map(function (x) { return x.product + ' × ' + x.qty + (Number(x.pin8) ? '（8pin ' + x.pin8 + '）' : ''); }) };
@@ -583,7 +599,8 @@ function renderToday() {
   h += '<div class="stat"><div><span class="meta">待確認訂單</span><b>' + live(D.orders).length + '</b></div>' +
     '<div><span class="meta">今天待出貨（還沒產單）</span><b>' + ov.counts.ready + '</b></div>' +
     '<div><span class="meta">今天已產單</span><b>' + ov.counts.done + '</b></div>' +
-    '<div><span class="meta">待確認店家／新客戶</span><b>' + live(D.bindings).length + '／' + live(D.customers).length + '</b></div></div>';
+    '<div><span class="meta">待確認店家／新客戶</span><b>' + live(D.bindings).length + '／' + live(D.customers).length + '</b></div>' +
+    '<div><span class="meta">追蹤事項（到期）</span><b>' + live(D.track || []).length + '（' + live(D.track || []).filter(function (t) { return t.due; }).length + '）</b></div></div>';
   h += printedCards() + unprintedCard();
   h += '<div class="card"><b>今天的出貨單</b>';
   if (!ov.batches.length) h += '<p class="meta">今天還沒有產單</p>';
@@ -593,6 +610,104 @@ function renderToday() {
       '<span class="meta">' + pdfLinks(b) + '</span></div>';
   }).join('');
   return h + '</div>';
+}
+
+/* ───── 追蹤事項（回收、保固、退換貨） ───── */
+function skey(s) { return String(s || '').replace(/[\(（][^\)）]*[\)）]/g, '').replace(/\s+/g, '').trim(); }
+function tracksOf(store) {
+  var k = skey(store);
+  return k ? live(D.track || []).filter(function (t) { return skey(t.store) === k; }) : [];
+}
+function tdesc(t) { return t.type + '｜' + t.content + (t.method !== '待決定' ? '（' + t.method + (t.amount ? ' ' + t.amount + ' 元' : '') + '）' : ''); }
+/** 確認訂單卡片：這家店還沒處理完的追蹤事項，可勾選這次一起處理 */
+function trackBox(store) {
+  var list = tracksOf(store);
+  if (!list.length) return '';
+  return '<div class="trk"><b>📌 這家店有 ' + list.length + ' 筆還沒處理完的追蹤事項</b>' + list.map(function (t) {
+    var next = /^下次叫貨/.test(t.method);
+    return '<label><input type="checkbox" class="t-pick" value="' + esc(t.id) + '"' + (next ? ' checked' : '') + '><span>這次一起處理：' + esc(tdesc(t)) +
+      (t.status === '等待寄回' ? ' <span class="meta">（還沒收到寄回）</span>' : '') + '</span></label>';
+  }).join('') + '<p class="meta" style="margin:4px 0 0">勾選的會寫進這張單的附註（補給品項）或折讓金額（折抵），追蹤事項改為完成。</p></div>';
+}
+
+function renderTrack() {
+  var h = head('追蹤事項', '回收、保固／故障、退換貨不是新訂單，處理時間又不固定，系統另外記在這裡，處理完按「完成」才會消失。到了提醒日還沒處理，整點信和 16:00 的信會提醒。');
+  var types = D.trackTypes || [], methods = D.trackMethods || [];
+  h += '<details class="add" id="t-new"><summary>➕ 手動新增（電話、現場收到的）</summary><div class="grid" style="margin-top:10px">' +
+    '<label class="f">店家 <span class="req">*</span><input list="dl-stores" class="n-store" placeholder="輸入關鍵字搜尋"></label>' +
+    '<label class="f">類型<select class="n-type">' + opts(types, '保固／故障') + '</select></label>' +
+    '<label class="f">狀態<select class="n-status">' + opts(['等待寄回', '待處理'], '待處理') + '</select></label>' +
+    '<label class="f" style="grid-column:span 2">內容 <span class="req">*</span><input class="n-content" placeholder="例：GPB-2000 × 2 不能充電，寄回檢測"></label>' +
+    '<label class="f">金額（折抵或退款）<input type="number" min="0" class="n-amount"></label>' +
+    '<label class="f">處理方式<select class="n-method">' + opts(methods, '待決定') + '</select></label>' +
+    '<label class="f">提醒日（空白＝自動）<input type="date" class="n-remind"></label></div>' +
+    '<div class="acts"><button class="btn ok" onclick="addTrack()">新增</button></div></details>';
+  var list = live(D.track || []);
+  if (!list.length) return h + empty('沒有還沒處理完的追蹤事項');
+  return h + D.track.map(function (t, i) {
+    if (t._done) return '';
+    return '<div class="card" id="t' + i + '"><div class="row"><span class="who">' + esc(t.store || '（店家未定）') + '</span>' +
+      '<span class="tpill">' + esc(t.type) + '</span><span class="tpill' + (t.due ? ' due' : '') + '">' + esc(t.status) + (t.due ? '・已到提醒日' : '') + '</span>' +
+      '<span class="meta">建立 ' + esc(String(t.created).slice(5).replace('-', '/')) + '（' + t.age + ' 天前）｜提醒日 ' + esc(String(t.remind).slice(5).replace('-', '/')) + '</span></div>' +
+      (t.orig ? '<div class="orig">' + esc(t.orig) + '</div>' : '') +
+      '<div class="grid" style="margin-top:6px">' +
+      '<label class="f" style="grid-column:span 2">內容<input class="t-content" value="' + esc(t.content) + '"></label>' +
+      '<label class="f">類型<select class="t-type">' + opts(types, t.type) + '</select></label>' +
+      '<label class="f">處理方式<select class="t-method">' + opts(methods, t.method) + '</select></label>' +
+      '<label class="f">金額（折抵或退款）<input type="number" min="0" class="t-amount" value="' + esc(t.amount) + '"></label>' +
+      '<label class="f">提醒日<input type="date" class="t-remind" value="' + esc(t.remind) + '"></label></div>' +
+      '<div class="acts"><button class="btn" onclick="saveTrack(' + i + ')">💾 儲存</button>' +
+      (t.status === '等待寄回' ? '<button class="btn pri" onclick="trackAct(' + i + ',\'received\')">📦 已收到寄回</button>' : '') +
+      '<button class="btn ok" onclick="trackAct(' + i + ',\'done\')">✅ 完成（已轉帳／已補給／已折抵）</button>' +
+      '<button class="btn warn" onclick="trackAct(' + i + ',\'cancel\')">✖ 取消</button></div>' +
+      (t.log ? '<div class="tlog">' + esc(t.log) + '</div>' : '') + '</div>';
+  }).join('');
+}
+
+function trackFields(el) {
+  return { content: el.querySelector('.t-content').value.trim(), type: el.querySelector('.t-type').value, method: el.querySelector('.t-method').value,
+    amount: el.querySelector('.t-amount').value, remind: el.querySelector('.t-remind').value };
+}
+function saveTrack(i) {
+  var t = D.track[i], el = $('t' + i), f = trackFields(el);
+  if (!f.content) { cardErr(el, '內容不能空白'); return; }
+  f.id = t.id;
+  BUSY++; WGEN++; DIRTY = false; el.classList.add('busy');
+  call('wbSaveTrack', f).then(function (m) { BUSY--; el.classList.remove('busy'); toast(m); settle(); })
+    .catch(function (e) { BUSY--; cardErr(el, e); toast(e, true); settle(); });
+}
+function trackAct(i, action) {
+  var t = D.track[i], el = $('t' + i);
+  var label = { received: '已收到寄回', done: '完成', cancel: '取消' }[action];
+  var go = function (note) {
+    var undo = action === 'received' ? null : function () {
+      BUSY++; WGEN++;
+      call('wbTrackUndo', { id: t.id, status: t.status }).then(function (m) { BUSY--; toast(m); settle(); }).catch(function (e) { BUSY--; toast(e, true); settle(); });
+    };
+    // 先存目前畫面上的修改（例如剛改了處理方式），再改狀態
+    var f = trackFields(el); f.id = t.id;
+    if (action === 'received') { el.classList.add('busy'); BUSY++; WGEN++;
+      return call('wbSaveTrack', f).then(function () { return call('wbTrackStatus', { id: t.id, action: action, note: note }); })
+        .then(function (m) { BUSY--; toast(m); settle(); }).catch(function (e) { BUSY--; cardErr(el, e); toast(e, true); settle(); });
+    }
+    work(el, 'wbTrackStatus', { id: t.id, action: action, note: note }, function () {}, undo, t);
+  };
+  if (action === 'received') return go('');
+  var msg = action === 'done' ? '確定已處理完「' + t.store + '｜' + t.content + '」嗎？\n（例如回收款已轉帳、已補給或已折抵）' : '確定要取消這筆追蹤事項嗎？';
+  ask(msg, label).then(function (y) { if (y) go(''); });
+}
+function addTrack() {
+  var el = $('t-new');
+  var p = { store: el.querySelector('.n-store').value.trim(), type: el.querySelector('.n-type').value, status: el.querySelector('.n-status').value,
+    content: el.querySelector('.n-content').value.trim(), amount: el.querySelector('.n-amount').value, method: el.querySelector('.n-method').value,
+    remind: el.querySelector('.n-remind').value };
+  var bad = [];
+  if (D.stores.indexOf(p.store) < 0) bad.push('店家（請從清單選）');
+  if (!p.content) bad.push('內容');
+  if (bad.length) { cardErr(el, '還缺：' + bad.join('、')); el.open = true; return; }
+  BUSY++; WGEN++; DIRTY = false; el.classList.add('busy');
+  call('wbAddTrack', p).then(function (m) { BUSY--; toast(m); settle(); })
+    .catch(function (e) { BUSY--; el.classList.remove('busy'); cardErr(el, e); toast(e, true); settle(); });
 }
 
 function processLine(btn) {
